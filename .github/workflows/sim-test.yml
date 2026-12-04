@@ -77,6 +77,7 @@ jobs:
       CI: "1"
       EXPO_NO_TELEMETRY: "1"
       MAESTRO_CLI_NO_ANALYTICS: "1"
+      MAESTRO_DRIVER_STARTUP_TIMEOUT: "240000"
       MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED: "true"
     steps:
       - name: Start
@@ -279,16 +280,31 @@ jobs:
                 CPID=$!
                 for _ in 1 2 3 4 5 6 7 8 9 10; do curl -fs "http://127.0.0.1:$COLLECTOR_PORT/ping" >/dev/null 2>&1 && break; sleep 0.5; done
                 # Maestro writes takeScreenshot files relative to the working directory: the cell folder.
-                (
-                  cd "$OUT/$CELL" || exit 99
-                  perl -e 'alarm shift; exec @ARGV' "$CELL_TIMEOUT" maestro --device "$UDID" --driver-host-port "$DRIVER_PORT" test \
-                    -e COLLECTOR_PORT="$COLLECTOR_PORT" \
-                    -e APP_ID="$BUNDLE_ID" -e LANG_ARG="($LANG_CODE)" -e LOCALE_ARG="$(locale_of "$LANG_CODE")" -e CELL="$CELL" \
-                    --format junit --output "$OUT/$CELL/junit.xml" \
-                    --debug-output "$RUNNER_TEMP/debug/$CELL" --flatten-debug-output \
-                    "${FLOWS[@]}" > "$RUNNER_TEMP/maestro-$CELL.log" 2>&1 < /dev/null
-                )
-                RC=$?
+                # The first cell on a fresh simulator can time out while Maestro's XCTest driver starts (run 47332056628:
+                # rc 1, no junit, no shot on SE and Pro Max): one more try when nothing was collected yet.
+                RC=1
+                for ATTEMPT in 1 2; do
+                  (
+                    cd "$OUT/$CELL" || exit 99
+                    perl -e 'alarm shift; exec @ARGV' "$CELL_TIMEOUT" maestro --device "$UDID" --driver-host-port "$DRIVER_PORT" test \
+                      -e COLLECTOR_PORT="$COLLECTOR_PORT" \
+                      -e APP_ID="$BUNDLE_ID" -e LANG_ARG="($LANG_CODE)" -e LOCALE_ARG="$(locale_of "$LANG_CODE")" -e CELL="$CELL" \
+                      --format junit --output "$OUT/$CELL/junit.xml" \
+                      --debug-output "$RUNNER_TEMP/debug/$CELL" --flatten-debug-output \
+                      "${FLOWS[@]}" > "$RUNNER_TEMP/maestro-$CELL.log" 2>&1 < /dev/null
+                  )
+                  RC=$?
+                  if [ "$RC" -ne 0 ] && [ "$ATTEMPT" = 1 ] && [ ! -s "$OUT/$CELL/junit.xml" ] && [ -z "$(ls "$OUT/$CELL/snaps" 2>/dev/null | grep -E '[.]jpg$' | head -1)" ]; then
+                    echo "$CELL: Maestro did not start (rc $RC), trying once more"
+                    cp "$RUNNER_TEMP/maestro-$CELL.log" "$RUNNER_TEMP/maestro-$CELL-attempt1.log"
+                    sleep 10
+                    continue
+                  fi
+                  break
+                done
+                # The end of Maestro's own log goes with the evidence (why a cell failed); it holds no secrets.
+                tail -n 120 "$RUNNER_TEMP/maestro-$CELL.log" > "$OUT/$CELL/maestro-tail.log" 2>/dev/null
+                [ -f "$RUNNER_TEMP/maestro-$CELL-attempt1.log" ] && tail -n 60 "$RUNNER_TEMP/maestro-$CELL-attempt1.log" > "$OUT/$CELL/maestro-attempt1-tail.log"
                 kill "$CPID" >/dev/null 2>&1; wait "$CPID" 2>/dev/null
                 # Maestro failure screenshots (png only) go next to the cell results.
                 mkdir -p "$OUT/$CELL/debug" && cp "$RUNNER_TEMP/debug/$CELL"/*.png "$OUT/$CELL/debug/" 2>/dev/null
@@ -298,7 +314,7 @@ jobs:
                 RAN=$((RAN + 1))
                 printf '%-46s %-4s %-6s %-9s %s\n' "$CELL" "$RC" "$TESTS" "$FAILS" "$(( $(date +%s) - CT0 ))"
                 # Keep only png, junit and the collector's jpg/json states in the evidence folder.
-                find "$OUT/$CELL" -type f ! -name '*.png' ! -name 'junit.xml' ! -path '*/snaps/*.jpg' ! -path '*/snaps/*.json' -delete 2>/dev/null
+                find "$OUT/$CELL" -type f ! -name '*.png' ! -name 'junit.xml' ! -name 'maestro*-tail.log' ! -path '*/snaps/*.jpg' ! -path '*/snaps/*.json' -delete 2>/dev/null
               done
             done
             xcrun simctl shutdown "$UDID" >/dev/null 2>&1
@@ -315,7 +331,7 @@ jobs:
         run: |
           OUT="$GITHUB_WORKSPACE/evidence"
           [ -d "$OUT" ] || { echo "no evidence folder"; exit 0; }
-          find "$OUT" -type f ! -name '*.png' ! -name 'junit.xml' ! -path '*/snaps/*.jpg' ! -path '*/snaps/*.json' -delete 2>/dev/null
+          find "$OUT" -type f ! -name '*.png' ! -name 'junit.xml' ! -name 'maestro*-tail.log' ! -path '*/snaps/*.jpg' ! -path '*/snaps/*.json' -delete 2>/dev/null
           COUNT=$(find "$OUT" -type f | wc -l | tr -d ' ')
           [ "$COUNT" -gt 0 ] || { echo "no png or junit files"; exit 0; }
           BR="evidence/sim/$(date -u +%Y-%m-%d-%H%M)"
