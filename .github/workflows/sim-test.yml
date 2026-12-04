@@ -290,7 +290,7 @@ jobs:
                       -e COLLECTOR_PORT="$COLLECTOR_PORT" \
                       -e APP_ID="$BUNDLE_ID" -e LANG_ARG="($LANG_CODE)" -e LOCALE_ARG="$(locale_of "$LANG_CODE")" -e CELL="$CELL" \
                       --format junit --output "$OUT/$CELL/junit.xml" \
-                      --debug-output "$RUNNER_TEMP/debug/$CELL" --flatten-debug-output \
+                      --debug-output "$RUNNER_TEMP/debug/$CELL" --flatten-debug-output --test-output-dir "$RUNNER_TEMP/debug/$CELL" \
                       "${FLOWS[@]}" > "$RUNNER_TEMP/maestro-$CELL.log" 2>&1 < /dev/null
                   )
                   RC=$?
@@ -307,7 +307,7 @@ jobs:
                 [ -f "$RUNNER_TEMP/maestro-$CELL-attempt1.log" ] && tail -n 60 "$RUNNER_TEMP/maestro-$CELL-attempt1.log" > "$OUT/$CELL/maestro-attempt1-tail.log"
                 kill "$CPID" >/dev/null 2>&1; wait "$CPID" 2>/dev/null
                 # Maestro failure screenshots (png only) go next to the cell results.
-                mkdir -p "$OUT/$CELL/debug" && cp "$RUNNER_TEMP/debug/$CELL"/*.png "$OUT/$CELL/debug/" 2>/dev/null
+                mkdir -p "$OUT/$CELL/debug" && find "$RUNNER_TEMP/debug/$CELL" -name "*.png" -exec cp {} "$OUT/$CELL/debug/" \; 2>/dev/null
                 TESTS=$(grep -o '<testcase ' "$OUT/$CELL/junit.xml" 2>/dev/null | wc -l | tr -d ' ')
                 FAILS=$(grep -o '<failure' "$OUT/$CELL/junit.xml" 2>/dev/null | wc -l | tr -d ' ')
                 [ "$RC" -ne 0 ] && FAILED=$((FAILED + 1))
