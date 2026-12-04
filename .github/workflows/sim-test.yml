@@ -215,6 +215,8 @@ jobs:
           LIMIT=$(( ${MAX_MINUTES:-300} > 350 ? 350 : ${MAX_MINUTES:-300} ))
           DEADLINE=$(( JOB_START + (LIMIT - 20) * 60 ))
           CELL_TIMEOUT=1200
+          DRIVER_PORT=22087
+          COLLECTOR_PORT=9099
           FAILED=0
           RAN=0
           SKIPPED=0
@@ -270,23 +272,33 @@ jobs:
                   printf '%-46s %-4s %-6s %-9s %s\n' "$CELL" 97 - - 0
                   continue
                 fi
+                # Collector: screenshot + view hierarchy for every shot (snaps/NNN-name.jpg/.json), read through
+                # Maestro's own driver port; the Windows report (peak-ios-sim tools/report.mjs) checks overlaps from it.
+                node "$GITHUB_WORKSPACE/sim/scripts/collector.mjs" --udid "$UDID" --out "$OUT/$CELL/snaps" --bundle "$BUNDLE_ID" \
+                  --port "$COLLECTOR_PORT" --driver "$DRIVER_PORT" > "$RUNNER_TEMP/collector-$CELL.out" 2>&1 < /dev/null &
+                CPID=$!
+                for _ in 1 2 3 4 5 6 7 8 9 10; do curl -fs "http://127.0.0.1:$COLLECTOR_PORT/ping" >/dev/null 2>&1 && break; sleep 0.5; done
                 # Maestro writes takeScreenshot files relative to the working directory: the cell folder.
                 (
                   cd "$OUT/$CELL" || exit 99
-                  perl -e 'alarm shift; exec @ARGV' "$CELL_TIMEOUT" maestro --device "$UDID" test \
+                  perl -e 'alarm shift; exec @ARGV' "$CELL_TIMEOUT" maestro --device "$UDID" --driver-host-port "$DRIVER_PORT" test \
+                    -e COLLECTOR_PORT="$COLLECTOR_PORT" \
                     -e APP_ID="$BUNDLE_ID" -e LANG_ARG="($LANG_CODE)" -e LOCALE_ARG="$(locale_of "$LANG_CODE")" -e CELL="$CELL" \
                     --format junit --output "$OUT/$CELL/junit.xml" \
                     --debug-output "$RUNNER_TEMP/debug/$CELL" --flatten-debug-output \
                     "${FLOWS[@]}" > "$RUNNER_TEMP/maestro-$CELL.log" 2>&1 < /dev/null
                 )
                 RC=$?
+                kill "$CPID" >/dev/null 2>&1; wait "$CPID" 2>/dev/null
+                # Maestro failure screenshots (png only) go next to the cell results.
+                mkdir -p "$OUT/$CELL/debug" && cp "$RUNNER_TEMP/debug/$CELL"/*.png "$OUT/$CELL/debug/" 2>/dev/null
                 TESTS=$(grep -o '<testcase ' "$OUT/$CELL/junit.xml" 2>/dev/null | wc -l | tr -d ' ')
                 FAILS=$(grep -o '<failure' "$OUT/$CELL/junit.xml" 2>/dev/null | wc -l | tr -d ' ')
                 [ "$RC" -ne 0 ] && FAILED=$((FAILED + 1))
                 RAN=$((RAN + 1))
                 printf '%-46s %-4s %-6s %-9s %s\n' "$CELL" "$RC" "$TESTS" "$FAILS" "$(( $(date +%s) - CT0 ))"
-                # Keep only png and junit in the evidence folder.
-                find "$OUT/$CELL" -type f ! -name '*.png' ! -name 'junit.xml' -delete 2>/dev/null
+                # Keep only png, junit and the collector's jpg/json states in the evidence folder.
+                find "$OUT/$CELL" -type f ! -name '*.png' ! -name 'junit.xml' ! -path '*/snaps/*.jpg' ! -path '*/snaps/*.json' -delete 2>/dev/null
               done
             done
             xcrun simctl shutdown "$UDID" >/dev/null 2>&1
@@ -303,7 +315,7 @@ jobs:
         run: |
           OUT="$GITHUB_WORKSPACE/evidence"
           [ -d "$OUT" ] || { echo "no evidence folder"; exit 0; }
-          find "$OUT" -type f ! -name '*.png' ! -name 'junit.xml' -delete 2>/dev/null
+          find "$OUT" -type f ! -name '*.png' ! -name 'junit.xml' ! -path '*/snaps/*.jpg' ! -path '*/snaps/*.json' -delete 2>/dev/null
           COUNT=$(find "$OUT" -type f | wc -l | tr -d ' ')
           [ "$COUNT" -gt 0 ] || { echo "no png or junit files"; exit 0; }
           BR="evidence/sim/$(date -u +%Y-%m-%d-%H%M)"

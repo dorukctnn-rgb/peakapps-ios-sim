@@ -3,6 +3,12 @@ appId: ${APP_ID}
 # Usage:  - runFlow: {file: _common/shot.yaml, env: {SNAP_NAME: 10-welcome-top}}
 # The png lands in the cell's folder (the runner starts Maestro there): <device>_<lang>_<text size>/<SNAP_NAME>.png
 # A short wait first so screen transitions have settled; it never blocks long (video keeps moving).
+# Then the collector (scripts/collector.mjs) stores the same state as snaps/NNN-<name>.jpg + .json (view hierarchy)
+# for the overlap / overflow / safe-area report (peak-ios-sim tools/report.mjs). A collector failure never fails a flow.
 - waitForAnimationToEnd:
     timeout: 1500
 - takeScreenshot: ${SNAP_NAME}
+- runScript:
+    file: snap.js
+    env:
+      SNAP_NAME: ${SNAP_NAME}

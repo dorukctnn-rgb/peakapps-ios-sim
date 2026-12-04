@@ -15,8 +15,11 @@ and pushes only screenshots and junit results back to the private repo. No app c
    Pro Max of the installed runtime), iPad Pro 11-inch and iPad Pro 13-inch.
 5. For every device x language x text size ("cell"): sets `simctl ui content_size`, installs the app fresh and runs
    all flows in `<app>/.maestro/`.
-6. Pushes the png and junit files of every cell to the app repo, branch `evidence/sim/<date>-<time>` (orphan
-   branch, nothing else in it).
+6. Every `_common/shot.yaml` call also asks `scripts/collector.mjs` (runs next to Maestro, reads Maestro's own driver
+   port) for a screenshot plus the view hierarchy: `<cell>/snaps/NNN-<name>.jpg` + `.json`. The overlap, overflow and
+   safe-area report runs on Windows with peak-ios-sim `tools/report.mjs`.
+7. Pushes the png, junit and snaps files of every cell (plus Maestro failure screenshots in `<cell>/debug/`) to the
+   app repo, branch `evidence/sim/<date>-<time>` (orphan branch, nothing else in it).
 
 ## One-time setup
 
