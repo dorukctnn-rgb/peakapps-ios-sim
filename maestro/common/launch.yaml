@@ -1,0 +1,14 @@
+appId: ${APP_ID}
+---
+# Fresh install state: first launch, the cell's language, all permissions granted so no system prompt blocks a flow.
+- launchApp:
+    appId: ${APP_ID}
+    clearState: true
+    clearKeychain: true
+    stopApp: true
+    permissions:
+      all: allow
+    arguments:
+      AppleLanguages: ${LANG_ARG}
+      AppleLocale: ${LOCALE_ARG}
+- runFlow: dismiss-system.yaml

@@ -1,0 +1,21 @@
+appId: ${APP_ID}
+---
+# System dialogs that open over any app and swallow taps. The simulator's system language is English, so the texts are
+# English. Each is closed when it is there; nothing happens otherwise.
+#   rating prompt -> Not Now | keyboard first-use tip -> Continue | StoreKit sign-in -> Cancel
+# Apple writes the sign-in title with a no-break space between "Apple" and "Account": "." matches both.
+- runFlow:
+    when:
+      visible: "Not Now"
+    commands:
+      - tapOn: "Not Now"
+- runFlow:
+    when:
+      visible: "Speed up your typing.*"
+    commands:
+      - tapOn: "Continue"
+- runFlow:
+    when:
+      visible: "Sign in to Apple.Account"
+    commands:
+      - tapOn: "Cancel"

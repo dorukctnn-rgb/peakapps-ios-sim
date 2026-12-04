@@ -1,0 +1,7 @@
+appId: ${APP_ID}
+---
+# Waits 5 seconds (nothing is ever on screen with this text; optional so the flow goes on).
+- extendedWaitUntil:
+    visible: "ZZZ_NEVER_ON_SCREEN_ZZZ"
+    timeout: 5000
+    optional: true

@@ -1,0 +1,13 @@
+appId: ${APP_ID}
+---
+# Starts the app again WITHOUT clearing its data (second launch of the same install).
+- launchApp:
+    appId: ${APP_ID}
+    clearState: false
+    stopApp: true
+    permissions:
+      all: allow
+    arguments:
+      AppleLanguages: ${LANG_ARG}
+      AppleLocale: ${LOCALE_ARG}
+- runFlow: dismiss-system.yaml
