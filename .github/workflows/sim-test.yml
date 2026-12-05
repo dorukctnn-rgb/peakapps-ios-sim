@@ -215,7 +215,7 @@ jobs:
           mkdir -p "$OUT"
           LIMIT=$(( ${MAX_MINUTES:-300} > 350 ? 350 : ${MAX_MINUTES:-300} ))
           DEADLINE=$(( JOB_START + (LIMIT - 20) * 60 ))
-          CELL_TIMEOUT=1200
+          CELL_TIMEOUT=2100 # 20 min was too short at the largest text size (run 47433201955: 4 cells cut at 1200 s with no junit)
           DRIVER_PORT=22087
           COLLECTOR_PORT=9099
           FAILED=0
