@@ -1,0 +1,360 @@
+# App Preview variant of sim-test.yml (own concurrency group, so it never cancels a pending sim-test run): the same
+# matrix, but Maestro screen recordings (*.mp4, startRecording/stopRecording) are kept and pushed to evidence/preview/.
+# Free iOS simulator test runner. Builds a PRIVATE Expo app from source on a standard macOS runner of this PUBLIC
+# repo (standard macOS minutes are free for public repos), runs the app's Maestro flows on four simulators and
+# pushes only screenshots (png) and junit results back to the private app repo.
+#
+# Public run logs are world-readable: this workflow never prints app source, never uploads the built .app and never
+# uploads artifacts. Build output goes to files; the log shows only error lines, cell names and pass/fail counts.
+#
+# Secret needed in THIS repo: APP_REPO_PAT (fine-grained token, Contents: read and write on the private app repos).
+# Start:  gh workflow run sim-test.yml -R <owner>/peakapps-ios-sim -f app_repo=<owner>/<app> -f ref=main -f scheme=<Scheme>
+name: sim-preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_repo:
+        description: "Private app repo (owner/name)"
+        required: true
+        default: owner/private-app
+      ref:
+        description: "Branch, tag or commit of the app repo"
+        required: true
+        default: main
+      scheme:
+        description: "Xcode scheme created by expo prebuild (usually the app name without spaces)"
+        required: true
+        default: App
+      devices:
+        description: "Comma list: se (iPhone SE 3rd gen), max (iPhone 16 Pro Max or the biggest Pro Max), ipad11, ipad13"
+        required: true
+        default: "se,max,ipad11,ipad13"
+      langs:
+        description: "Comma list of app languages, or all (en,tr,de,fr,es,it,pt,ja,ko,nl)"
+        required: true
+        default: en
+      sizes:
+        description: "simctl ui content_size values; large is the iOS default"
+        required: true
+        default: "large,accessibility-extra-extra-extra-large"
+      flows:
+        description: "Only flow files whose name starts with one of these prefixes (comma), empty = all"
+        required: false
+        default: ""
+      runner:
+        description: "macOS image"
+        required: true
+        default: macos-latest
+        type: choice
+        options: [macos-latest, macos-26, macos-15]
+      max_minutes:
+        description: "Job limit in minutes (max 350). Cells that would not finish are skipped and recorded as skipped."
+        required: true
+        default: "300"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sim-preview
+  cancel-in-progress: false
+
+jobs:
+  sim:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ fromJSON(inputs.max_minutes) > 350 && 350 || fromJSON(inputs.max_minutes) }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      APP_REPO: ${{ inputs.app_repo }}
+      SCHEME: ${{ inputs.scheme }}
+      DEVICES: ${{ inputs.devices }}
+      LANGS: ${{ inputs.langs }}
+      SIZES: ${{ inputs.sizes }}
+      FLOWS_ONLY: ${{ inputs.flows }}
+      MAX_MINUTES: ${{ inputs.max_minutes }}
+      MAESTRO_VERSION: "2.12.1"
+      CI: "1"
+      EXPO_NO_TELEMETRY: "1"
+      MAESTRO_CLI_NO_ANALYTICS: "1"
+      MAESTRO_DRIVER_STARTUP_TIMEOUT: "240000"
+      MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED: "true"
+    steps:
+      - name: Start
+        env:
+          APP_REPO_PAT: ${{ secrets.APP_REPO_PAT }}
+        run: |
+          echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+          # Hide the private repo name and scheme from the (public) log from here on.
+          echo "::add-mask::${APP_REPO##*/}"
+          echo "::add-mask::$SCHEME"
+          if [ -z "$APP_REPO_PAT" ]; then
+            echo "The APP_REPO_PAT secret is missing in this repo (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+
+      - name: Harness checkout
+        uses: actions/checkout@v5
+        with:
+          path: sim
+          persist-credentials: false
+
+      - name: App checkout (private)
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.app_repo }}
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.APP_REPO_PAT }}
+          path: app
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Xcode
+        run: |
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$X" ]; then sudo xcode-select -s "$X"; fi
+          xcodebuild -version
+          sw_vers -productVersion
+          xcrun simctl list runtimes | grep -i "iOS" || true
+
+      - name: Install packages
+        working-directory: app
+        run: |
+          # Output goes to a file: public logs must not carry app details. Only error lines are printed on failure.
+          fail() { grep -iE "error|ERR!" "$1" | cut -c1-220 | head -40; exit 1; }
+          npm ci --no-audit --no-fund > "$RUNNER_TEMP/npm.log" 2>&1 || fail "$RUNNER_TEMP/npm.log"
+          echo "npm ci ok"
+
+      - name: Prebuild and pods
+        working-directory: app
+        run: |
+          fail() { grep -iE "error|ERR!|\[!\]" "$1" | cut -c1-220 | head -40; exit 1; }
+          npx expo prebuild -p ios --no-install > "$RUNNER_TEMP/prebuild.log" 2>&1 || fail "$RUNNER_TEMP/prebuild.log"
+          echo "prebuild ok"
+          (cd ios && pod install > "$RUNNER_TEMP/pods.log" 2>&1) || fail "$RUNNER_TEMP/pods.log"
+          echo "pod install ok"
+
+      - name: Build (Release, simulator)
+        working-directory: app
+        run: |
+          WS=$(ls -d ios/*.xcworkspace | head -1)
+          [ -n "$WS" ] || { echo "no xcworkspace after prebuild"; exit 1; }
+          set +e
+          xcodebuild -workspace "$WS" -scheme "$SCHEME" -configuration Release -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dd" \
+            CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES ARCHS=arm64 build > "$RUNNER_TEMP/xcodebuild.log" 2>&1
+          rc=$?
+          set -e
+          # Only the error lines (file:line: error: message), never the source lines xcodebuild prints under them.
+          grep -E ": error:|BUILD (SUCCEEDED|FAILED)" "$RUNNER_TEMP/xcodebuild.log" | cut -c1-240 | head -60 || true
+          [ "$rc" -eq 0 ] || exit 1
+          APP=$(ls -d "$RUNNER_TEMP"/dd/Build/Products/Release-iphonesimulator/*.app | head -1)
+          [ -d "$APP" ] || { echo "no .app produced"; exit 1; }
+          echo "APP_PATH=$APP" >> "$GITHUB_ENV"
+          echo "BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" >> "$GITHUB_ENV"
+
+      - name: Maestro
+        run: |
+          curl -fsSL "https://get.maestro.mobile.dev" | bash > "$RUNNER_TEMP/maestro-install.log" 2>&1 || { tail -5 "$RUNNER_TEMP/maestro-install.log"; exit 1; }
+          echo "$HOME/.maestro/bin" >> "$GITHUB_PATH"
+          "$HOME/.maestro/bin/maestro" --version
+
+      - name: Flows into the app
+        run: |
+          [ -d app/.maestro ] || { echo "the app repo has no .maestro folder"; exit 1; }
+          rm -rf app/.maestro/_common
+          cp -R sim/maestro/common app/.maestro/_common
+          ls app/.maestro | grep -c '\.yaml$' | xargs echo "flow files:"
+
+      - name: Simulators
+        run: |
+          node --input-type=module - <<'JS' > "$RUNNER_TEMP/devices.tsv"
+          import { execFileSync } from 'node:child_process';
+          const sim = (...a) => execFileSync('xcrun', ['simctl', ...a], { encoding: 'utf8', maxBuffer: 1 << 26 });
+          const info = JSON.parse(sim('list', '-j', 'devicetypes', 'runtimes', 'devices'));
+          const ver = (r) => String(r.version ?? '0').split('.').map(Number);
+          const runtimes = info.runtimes
+            .filter((r) => r.isAvailable !== false && /iOS/.test(r.name ?? r.identifier))
+            .sort((a, b) => { for (let i = 0; i < 3; i++) if ((ver(b)[i] ?? 0) !== (ver(a)[i] ?? 0)) return (ver(b)[i] ?? 0) - (ver(a)[i] ?? 0); return 0; });
+          const num = (s, re) => Number((s.match(re) ?? [])[1] ?? 0);
+          const best = (list, score) => list.sort((a, b) => score(b) - score(a))[0];
+          const T = info.devicetypes;
+          const pick = {
+            se: () => T.find((t) => /iPhone SE \(3rd generation\)/.test(t.name)),
+            max: () => T.find((t) => /iPhone 16 Pro Max/.test(t.name)) ?? best(T.filter((t) => /iPhone \d+ Pro Max/.test(t.name)), (t) => num(t.name, /iPhone (\d+)/)),
+            ipad11: () => best(T.filter((t) => /iPad Pro 11-inch/.test(t.name)), (t) => num(t.name, /\(M(\d+)\)/)),
+            ipad13: () => best(T.filter((t) => /iPad Pro 13-inch/.test(t.name)), (t) => num(t.name, /\(M(\d+)\)/)),
+          };
+          for (const key of (process.env.DEVICES ?? '').split(',').map((s) => s.trim()).filter(Boolean)) {
+            const type = pick[key]?.();
+            if (!type) { console.error(`no device type for ${key}`); process.exit(1); }
+            const rt = runtimes.find((r) => !r.supportedDeviceTypes || r.supportedDeviceTypes.some((x) => x.identifier === type.identifier));
+            if (!rt) { console.error(`no runtime for ${type.name}`); process.exit(1); }
+            const name = `pps-${key}`;
+            const have = (info.devices[rt.identifier] ?? []).find((d) => d.name === name && d.isAvailable !== false);
+            const udid = have ? have.udid : sim('create', name, type.identifier, rt.identifier).trim();
+            console.log([key, udid, type.name, rt.name].join('\t'));
+          }
+          JS
+          awk -F'\t' '{print $1 ": " $3 " on " $4}' "$RUNNER_TEMP/devices.tsv"
+
+      - name: Run the matrix
+        id: matrix
+        run: |
+          set +e
+          export PATH="$HOME/.maestro/bin:$PATH"
+          OUT="$GITHUB_WORKSPACE/evidence"
+          mkdir -p "$OUT"
+          LIMIT=$(( ${MAX_MINUTES:-300} > 350 ? 350 : ${MAX_MINUTES:-300} ))
+          DEADLINE=$(( JOB_START + (LIMIT - 20) * 60 ))
+          CELL_TIMEOUT=1200
+          DRIVER_PORT=22087
+          COLLECTOR_PORT=9099
+          FAILED=0
+          RAN=0
+          SKIPPED=0
+          [ "$LANGS" = "all" ] && LANGS="en,tr,de,fr,es,it,pt,ja,ko,nl"
+          locale_of() {
+            case "$1" in
+              en) echo en_US;; tr) echo tr_TR;; de) echo de_DE;; fr) echo fr_FR;; es) echo es_ES;; it) echo it_IT;;
+              pt) echo pt_BR;; ja) echo ja_JP;; ko) echo ko_KR;; nl) echo nl_NL;; *) echo "$1";;
+            esac
+          }
+          # A junit file for cells that never reached Maestro (install failure, skipped for time), so the evidence says why.
+          note_junit() {
+            mkdir -p "$OUT/$1"
+            printf '<?xml version="1.0" encoding="UTF-8"?>\n<testsuites><testsuite name="%s" tests="1" failures="%s" skipped="%s"><testcase name="%s">%s</testcase></testsuite></testsuites>\n' \
+              "$1" "$2" "$3" "$4" "$5" > "$OUT/$1/junit.xml"
+          }
+          # Flow files to run
+          if [ -n "$FLOWS_ONLY" ]; then
+            FLOWS=()
+            IFS=',' read -ra PFX <<< "$FLOWS_ONLY"
+            for P in "${PFX[@]}"; do
+              for F in "$GITHUB_WORKSPACE/app/.maestro/$P"*.yaml; do [ -f "$F" ] && FLOWS+=("$F"); done
+            done
+          else
+            FLOWS=("$GITHUB_WORKSPACE/app/.maestro")
+          fi
+          [ "${#FLOWS[@]}" -gt 0 ] || { echo "no flow file matches"; echo "failed=1" >> "$GITHUB_OUTPUT"; exit 0; }
+          IFS=',' read -ra SIZE_LIST <<< "$SIZES"
+          IFS=',' read -ra LANG_LIST <<< "$LANGS"
+          printf '%-46s %-4s %-6s %-9s %s\n' cell rc tests failures seconds
+          while IFS=$'\t' read -r KEY UDID TYPE RT; do
+            [ -n "$KEY" ] || continue
+            xcrun simctl shutdown all >/dev/null 2>&1
+            xcrun simctl boot "$UDID" >/dev/null 2>&1
+            xcrun simctl bootstatus "$UDID" -b >/dev/null 2>&1 </dev/null
+            xcrun simctl status_bar "$UDID" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3 >/dev/null 2>&1
+            xcrun simctl ui "$UDID" appearance dark >/dev/null 2>&1
+            for SIZE in "${SIZE_LIST[@]}"; do
+              xcrun simctl ui "$UDID" content_size "$SIZE" >/dev/null 2>&1 || echo "content_size $SIZE not accepted"
+              for LANG_CODE in "${LANG_LIST[@]}"; do
+                CELL="${KEY}_${LANG_CODE}_${SIZE}"
+                if [ "$(date +%s)" -gt "$DEADLINE" ]; then
+                  SKIPPED=$((SKIPPED + 1))
+                  note_junit "$CELL" 0 1 "skipped for time" "<skipped message=\"job time limit\"/>"
+                  continue
+                fi
+                CT0=$(date +%s)
+                mkdir -p "$OUT/$CELL"
+                xcrun simctl uninstall "$UDID" "$BUNDLE_ID" >/dev/null 2>&1
+                if ! xcrun simctl install "$UDID" "$APP_PATH" >/dev/null 2>&1; then
+                  FAILED=$((FAILED + 1))
+                  note_junit "$CELL" 1 0 "install" "<failure message=\"simctl install failed\"/>"
+                  printf '%-46s %-4s %-6s %-9s %s\n' "$CELL" 97 - - 0
+                  continue
+                fi
+                # Collector: screenshot + view hierarchy for every shot (snaps/NNN-name.jpg/.json), read through
+                # Maestro's own driver port; the Windows report (peak-ios-sim tools/report.mjs) checks overlaps from it.
+                node "$GITHUB_WORKSPACE/sim/scripts/collector.mjs" --udid "$UDID" --out "$OUT/$CELL/snaps" --bundle "$BUNDLE_ID" \
+                  --port "$COLLECTOR_PORT" --driver "$DRIVER_PORT" > "$RUNNER_TEMP/collector-$CELL.out" 2>&1 < /dev/null &
+                CPID=$!
+                for _ in 1 2 3 4 5 6 7 8 9 10; do curl -fs "http://127.0.0.1:$COLLECTOR_PORT/ping" >/dev/null 2>&1 && break; sleep 0.5; done
+                # Maestro writes takeScreenshot files relative to the working directory: the cell folder.
+                # The first cell on a fresh simulator can time out while Maestro's XCTest driver starts (run 47332056628:
+                # rc 1, no junit, no shot on SE and Pro Max): one more try when nothing was collected yet.
+                RC=1
+                for ATTEMPT in 1 2; do
+                  (
+                    cd "$OUT/$CELL" || exit 99
+                    perl -e 'alarm shift; exec @ARGV' "$CELL_TIMEOUT" maestro --device "$UDID" --driver-host-port "$DRIVER_PORT" test \
+                      -e COLLECTOR_PORT="$COLLECTOR_PORT" \
+                      -e APP_ID="$BUNDLE_ID" -e LANG_ARG="($LANG_CODE)" -e LOCALE_ARG="$(locale_of "$LANG_CODE")" -e CELL="$CELL" \
+                      --format junit --output "$OUT/$CELL/junit.xml" \
+                      --debug-output "$RUNNER_TEMP/debug/$CELL" --flatten-debug-output --test-output-dir "$RUNNER_TEMP/debug/$CELL" \
+                      "${FLOWS[@]}" > "$RUNNER_TEMP/maestro-$CELL.log" 2>&1 < /dev/null
+                  )
+                  RC=$?
+                  if [ "$RC" -ne 0 ] && [ "$ATTEMPT" = 1 ] && [ ! -s "$OUT/$CELL/junit.xml" ] && [ -z "$(ls "$OUT/$CELL/snaps" 2>/dev/null | grep -E '[.]jpg$' | head -1)" ]; then
+                    echo "$CELL: Maestro did not start (rc $RC), trying once more"
+                    cp "$RUNNER_TEMP/maestro-$CELL.log" "$RUNNER_TEMP/maestro-$CELL-attempt1.log"
+                    sleep 10
+                    continue
+                  fi
+                  break
+                done
+                # The end of Maestro's own log goes with the evidence (why a cell failed); it holds no secrets.
+                tail -n 120 "$RUNNER_TEMP/maestro-$CELL.log" > "$OUT/$CELL/maestro-tail.log" 2>/dev/null
+                [ -f "$RUNNER_TEMP/maestro-$CELL-attempt1.log" ] && tail -n 60 "$RUNNER_TEMP/maestro-$CELL-attempt1.log" > "$OUT/$CELL/maestro-attempt1-tail.log"
+                kill "$CPID" >/dev/null 2>&1; wait "$CPID" 2>/dev/null
+                # Maestro failure screenshots (png only) go next to the cell results.
+                mkdir -p "$OUT/$CELL/debug" && find "$RUNNER_TEMP/debug/$CELL" -name "*.png" -exec cp {} "$OUT/$CELL/debug/" \; 2>/dev/null
+                TESTS=$(grep -o '<testcase ' "$OUT/$CELL/junit.xml" 2>/dev/null | wc -l | tr -d ' ')
+                FAILS=$(grep -o '<failure' "$OUT/$CELL/junit.xml" 2>/dev/null | wc -l | tr -d ' ')
+                [ "$RC" -ne 0 ] && FAILED=$((FAILED + 1))
+                RAN=$((RAN + 1))
+                printf '%-46s %-4s %-6s %-9s %s\n' "$CELL" "$RC" "$TESTS" "$FAILS" "$(( $(date +%s) - CT0 ))"
+                # Keep only png, junit and the collector's jpg/json states in the evidence folder.
+                find "$OUT/$CELL" -type f ! -name '*.png' ! -name '*.mp4' ! -name 'junit.xml' ! -name 'maestro*-tail.log' ! -path '*/snaps/*.jpg' ! -path '*/snaps/*.json' -delete 2>/dev/null
+              done
+            done
+            xcrun simctl shutdown "$UDID" >/dev/null 2>&1
+          done < "$RUNNER_TEMP/devices.tsv"
+          echo "cells run: $RAN, failed: $FAILED, skipped: $SKIPPED"
+          echo "failed=$FAILED" >> "$GITHUB_OUTPUT"
+          echo "ran=$RAN" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Push evidence to the private repo
+        if: always()
+        env:
+          APP_REPO_PAT: ${{ secrets.APP_REPO_PAT }}
+        run: |
+          OUT="$GITHUB_WORKSPACE/evidence"
+          [ -d "$OUT" ] || { echo "no evidence folder"; exit 0; }
+          find "$OUT" -type f ! -name '*.png' ! -name '*.mp4' ! -name 'junit.xml' ! -name 'maestro*-tail.log' ! -path '*/snaps/*.jpg' ! -path '*/snaps/*.json' -delete 2>/dev/null
+          COUNT=$(find "$OUT" -type f | wc -l | tr -d ' ')
+          [ "$COUNT" -gt 0 ] || { echo "no png or junit files"; exit 0; }
+          BR="evidence/preview/$(date -u +%Y-%m-%d-%H%M)"
+          B64=$(printf 'x-access-token:%s' "$APP_REPO_PAT" | base64 | tr -d '\n')
+          echo "::add-mask::$B64"
+          SHA=$(git -C app rev-parse --short HEAD 2>/dev/null || echo unknown)
+          cd "$OUT"
+          rm -rf .git
+          git init -q -b "$BR"
+          git add -A
+          git -c user.name="sim-runner" -c user.email="sim-runner@users.noreply.github.com" commit -q -m "Simulator evidence: run ${GITHUB_RUN_ID}, app ${SHA}, ${COUNT} files"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $B64" push -q "https://github.com/${APP_REPO}.git" "HEAD:refs/heads/${BR}" >/dev/null 2>&1 \
+            && echo "evidence pushed: branch ${BR} (${COUNT} files)" \
+            || { echo "evidence push FAILED (token needs Contents write on the app repo)"; exit 1; }
+
+      - name: Verdict
+        if: always()
+        env:
+          FAILED: ${{ steps.matrix.outputs.failed }}
+        run: |
+          xcrun simctl shutdown all >/dev/null 2>&1 || true
+          if [ -z "$FAILED" ]; then echo "matrix did not finish"; exit 1; fi
+          if [ "$FAILED" != "0" ]; then echo "$FAILED cell(s) failed, see junit files in the evidence branch"; exit 1; fi
+          echo "all cells passed"
