@@ -310,6 +310,9 @@ jobs:
                 kill "$CPID" >/dev/null 2>&1; wait "$CPID" 2>/dev/null
                 # Maestro failure screenshots (png only) go next to the cell results.
                 mkdir -p "$OUT/$CELL/debug" && find "$RUNNER_TEMP/debug/$CELL" -name "*.png" -exec cp {} "$OUT/$CELL/debug/" \; 2>/dev/null
+                # startRecording writes its mp4 to the test output dir (run 47487255816 passed but pushed no video), not the cell folder.
+                find "$RUNNER_TEMP/debug/$CELL" "$OUT/$CELL" -name "*.mp4" 2>/dev/null | head -5 | while read -r f; do [ "$(dirname "$f")" = "$OUT/$CELL" ] || cp "$f" "$OUT/$CELL/"; done
+                ls "$OUT/$CELL"/*.mp4 >/dev/null 2>&1 && echo "$CELL: recording kept" || echo "$CELL: no recording found"
                 TESTS=$(grep -o '<testcase ' "$OUT/$CELL/junit.xml" 2>/dev/null | wc -l | tr -d ' ')
                 FAILS=$(grep -o '<failure' "$OUT/$CELL/junit.xml" 2>/dev/null | wc -l | tr -d ' ')
                 [ "$RC" -ne 0 ] && FAILED=$((FAILED + 1))
