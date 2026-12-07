@@ -1,0 +1,22 @@
+{
+  "game": "ugc-ba/game.mp4",
+  "person": "ugc-ba/person.mp4",
+  "gameStartSec": 28.5,
+  "personStartSec": 26.252,
+  "holdSec": 4,
+  "loopSec": 10.0667,
+  "ctaSec": 12.5,
+  "sticker": "your body is the controller",
+  "stickerY": 236,
+  "stickerTo": 2.6,
+  "captionY": 1230,
+  "captions": [
+    {"from": 0.85, "to": 2.5, "text": "stand up, it flaps", "hi": ["flaps"]},
+    {"from": 2.5, "to": 4.15, "text": "squat low, it glides", "hi": ["glides"]},
+    {"from": 4.15, "to": 6.2, "text": "every rise is a wing beat", "hi": ["wing", "beat"]},
+    {"from": 6.2, "to": 7.95, "text": "no controller. just your camera", "hi": ["camera"]},
+    {"from": 7.95, "to": 9.8, "text": "8 free games", "hi": ["free"]},
+    {"from": 9.8, "to": 11.3, "text": "no download. no account.", "hi": []},
+    {"from": 11.3, "to": 12.5, "text": "plays in your browser", "hi": ["browser"]}
+  ]
+}

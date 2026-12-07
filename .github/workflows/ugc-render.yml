@@ -1,0 +1,57 @@
+# BodyArcade UGC ad: renders the 15 s sample from a chosen ugc-capture run (game capture + the camera clip it played with),
+# so the desktop's heavy-job queue does not hold it up. Output: artifact ugc-render (mp4 + a frame sheet).
+name: ugc-render
+on:
+  workflow_dispatch:
+    inputs:
+      capture_run:
+        description: run id of the ugc-capture workflow
+        default: '47781991508'
+      capture_name:
+        description: artifact of that run
+        default: ugc-capture-x1.0-s1
+permissions:
+  contents: read
+  actions: read
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ugc-render
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.capture_name }}
+          run-id: ${{ inputs.capture_run }}
+          github-token: ${{ github.token }}
+          path: ugc-render/cap-in
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: tools
+        run: |
+          which ffmpeg || (sudo apt-get update -q && sudo apt-get install -y -q ffmpeg)
+          npm install --no-audit --no-fund
+          npx -y playwright@1.64.1 install-deps chromium
+          npx remotion browser ensure
+      - name: footage
+        run: |
+          ls -R cap-in
+          cp cap-in/cap/capture.mp4 public/ugc-ba/game.mp4
+          bash build_person.sh cap-in/in/seg-w2.mp4 public/ugc-ba/person.mp4
+      - name: render
+        run: |
+          npx remotion render src/ugc-ba/index.ts ba-ugc-15 out/video.mp4 --crf 16
+          ffmpeg -loglevel error -y -i out/video.mp4 -i sfx-mix.flac -map 0:v -map 1:a -c:v copy -c:a aac -b:a 192k -ar 48000 -shortest -movflags +faststart out/bodyarcade_ugc_15s_v1.mp4
+          ffprobe -v error -show_entries stream=codec_name,width,height,r_frame_rate,sample_rate,channels:format=duration -of compact out/bodyarcade_ugc_15s_v1.mp4
+          ffmpeg -loglevel error -y -i out/bodyarcade_ugc_15s_v1.mp4 -vf "fps=1,scale=270:-1,tile=8x2" -frames:v 1 out/sheet.jpg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ugc-render
+          path: |
+            ugc-render/out/bodyarcade_ugc_15s_v1.mp4
+            ugc-render/out/sheet.jpg
+          retention-days: 14
