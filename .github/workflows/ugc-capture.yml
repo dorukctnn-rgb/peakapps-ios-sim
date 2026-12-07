@@ -13,10 +13,21 @@ on:
         default: '75'
       difficulty:
         default: easy
+      speeds:
+        description: JSON list of clip speeds
+        default: '["1.0","1.15","1.3"]'
+      seeds:
+        description: JSON list of round seeds
+        default: '["1","2","3","4"]'
 jobs:
   capture:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        speed: ${{ fromJSON(inputs.speeds) }}
+        seed: ${{ fromJSON(inputs.seeds) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,12 +43,12 @@ jobs:
           mkdir deps && cd deps && npm init -y >/dev/null && npm install --no-audit --no-fund @playwright/test@1.64.1 ajv@8.20.0 vite@8.3.5
           ln -s "$GITHUB_WORKSPACE/deps/node_modules" "$GITHUB_WORKSPACE/ba/node_modules"
           npx playwright install --with-deps --only-shell chromium
-      - name: camera clip (Pexels 6868320, one woman squatting; 2.40-12.48 s at 1.3x, 4 s still, looped)
+      - name: camera clip (Pexels 6868320, one woman squatting; 2.40-12.48 s at the matrix speed, 4 s still, looped)
         run: |
           mkdir in && cd in
           curl -sSL -A "Mozilla/5.0" -o src.mp4 "https://www.pexels.com/download/video/6868320/"
           ffprobe -v error -show_entries stream=width,height,r_frame_rate -of csv=p=0 src.mp4
-          ffmpeg -loglevel error -y -ss 2.40 -to 12.48 -i src.mp4 -vf "setpts=(PTS-STARTPTS)/1.3,fps=30" -an -c:v libx264 -crf 12 -preset fast seg-w2.mp4
+          ffmpeg -loglevel error -y -ss 2.40 -to 12.48 -i src.mp4 -vf "setpts=(PTS-STARTPTS)/${{ matrix.speed }},fps=30" -an -c:v libx264 -crf 12 -preset fast seg-w2.mp4
           ffmpeg -loglevel error -y -i seg-w2.mp4 -vf "crop=1080:1700:0:120,scale=-2:720:flags=lanczos,pad=1280:720:(ow-iw)/2:0:black" -an -c:v libx264 -crf 14 -preset fast seg-cam-w2.mp4
           ffmpeg -loglevel error -y -stream_loop 13 -i seg-cam-w2.mp4 -vf "tpad=start_duration=4:start_mode=clone" -an -c:v libx264 -crf 14 -preset fast cam-input-w2.mp4
           ffprobe -v error -count_frames -show_entries stream=nb_read_frames:format=duration -of csv=p=0 seg-w2.mp4 || true
@@ -48,11 +59,11 @@ jobs:
         run: |
           node tools/fake-camera/run.ts --video "$GITHUB_WORKSPACE/in/cam-input-w2.mp4" --game squat-flap --url https://bodyarcade.com \
             --size 1280x720 --repeat 1 --until ${{ inputs.until }} --max 330 --crf 16 --calib-timeout 45 \
-            --difficulty ${{ inputs.difficulty }} --hide ".ba-pip-host,[data-hud=pip]" --out "$GITHUB_WORKSPACE/cap" --allow-errors
+            --difficulty ${{ inputs.difficulty }} --seed ${{ matrix.seed }} --hide ".ba-pip-host,[data-hud=pip]" --out "$GITHUB_WORKSPACE/cap" --allow-errors
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ugc-capture
+          name: ugc-capture-x${{ matrix.speed }}-s${{ matrix.seed }}
           path: |
             cap/capture.mp4
             cap/timeline.json
