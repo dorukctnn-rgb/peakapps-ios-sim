@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Runs a command with ALL output in a log file (public repo: logs are world-readable).
+# On failure prints at most 40 short error lines, after dropping anything that could carry key material.
+# usage: safe-run.sh <logfile> <command...>
+log="$1"; shift
+if "$@" > "$log" 2>&1; then
+  echo "ok: $1 $2"
+  exit 0
+fi
+rc=$?
+echo "FAILED ($rc): $1 $2 - filtered error lines:"
+grep -iE "error|failed|ERR!|exception|\[!\]" "$log" \
+  | grep -viE "BEGIN|PRIVATE|password|passphrase|token|secret|\.p8|\.p12|\.jks|keystore|mobileprovision|certificate|Authorization|apiKey|https?://[^ ]*\?" \
+  | sed -E 's/[A-Za-z0-9+\/=_-]{32,}/[redacted]/g' \
+  | cut -c1-200 | head -40
+exit "$rc"
