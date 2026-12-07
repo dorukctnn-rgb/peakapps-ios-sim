@@ -87,14 +87,14 @@ jobs:
       EXPO_NO_TELEMETRY: "1"
       EAS_NO_VCS: "1"
       EAS_BUILD_NO_EXPO_GO_WARNING: "1"
-      EAS_LOCAL_BUILD_WORKINGDIR: ${{ runner.temp }}/eas-work
-      EAS_LOCAL_BUILD_ARTIFACTS_DIR: ${{ runner.temp }}/out
     steps:
       - name: Mask repo name, check secrets
         env:
           APP_REPO_PAT: ${{ secrets.APP_REPO_PAT }}
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: |
+          echo "EAS_LOCAL_BUILD_WORKINGDIR=$RUNNER_TEMP/eas-work" >> "$GITHUB_ENV"
+          echo "EAS_LOCAL_BUILD_ARTIFACTS_DIR=$RUNNER_TEMP/out" >> "$GITHUB_ENV"
           echo "::add-mask::${APP_REPO##*/}"
           echo "::add-mask::${APP_REPO%%/*}"
           [ -n "$APP_REPO_PAT" ] || { echo "APP_REPO_PAT missing"; exit 1; }
@@ -209,8 +209,6 @@ jobs:
       CI: "1"
       EXPO_NO_TELEMETRY: "1"
       EAS_NO_VCS: "1"
-      EAS_LOCAL_BUILD_WORKINGDIR: ${{ runner.temp }}/eas-work
-      EAS_LOCAL_BUILD_ARTIFACTS_DIR: ${{ runner.temp }}/out
       GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx5g -Dorg.gradle.daemon=false"
     steps:
       - name: Mask repo name, check secrets
@@ -218,6 +216,8 @@ jobs:
           APP_REPO_PAT: ${{ secrets.APP_REPO_PAT }}
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: |
+          echo "EAS_LOCAL_BUILD_WORKINGDIR=$RUNNER_TEMP/eas-work" >> "$GITHUB_ENV"
+          echo "EAS_LOCAL_BUILD_ARTIFACTS_DIR=$RUNNER_TEMP/out" >> "$GITHUB_ENV"
           echo "::add-mask::${APP_REPO##*/}"
           echo "::add-mask::${APP_REPO%%/*}"
           [ -n "$APP_REPO_PAT" ] || { echo "APP_REPO_PAT missing"; exit 1; }
