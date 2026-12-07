@@ -17,7 +17,8 @@
 #   APP_REPO_PAT      fine-grained PAT, Contents: read on the private app repos (already a repo secret)
 #   ENV_<APP_KEY>     optional, KEY=VALUE lines for EAS env vars with "Secret" visibility (local builds cannot read
 #                     those from EAS), e.g. ENV_KINOSHELF with OPENSUBTITLES_API_KEY=...
-#   ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8   optional; only if the App Store Connect API key is NOT stored on EAS
+#   No Apple key in GitHub: `eas submit` uses the App Store Connect API key that is stored on EAS for the app's
+#   submissions (expo.dev > project > Credentials > iOS > "App Store Connect API Key for submissions").
 #
 # Start:
 #   gh workflow run store-build.yml -R <owner>/peakapps-ios-sim -f app_repo=<owner>/<app> -f ref=<branch> \
@@ -131,9 +132,12 @@ jobs:
 
       - name: Install packages and eas-cli
         working-directory: app
+        env:
+          EAS_CLI: ${{ inputs.eas_cli }}
         run: |
+          [[ "$EAS_CLI" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "eas_cli must be x.y.z"; exit 1; }
           bash ../harness/scripts/safe-run.sh "$RUNNER_TEMP/npm.log" npm ci --no-audit --no-fund
-          bash ../harness/scripts/safe-run.sh "$RUNNER_TEMP/eascli.log" npm i -g "eas-cli@${{ inputs.eas_cli }}"
+          bash ../harness/scripts/safe-run.sh "$RUNNER_TEMP/eascli.log" npm i -g "eas-cli@$EAS_CLI"
           echo "eas-cli $(eas --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
 
       - name: Mask app identifiers
@@ -169,20 +173,12 @@ jobs:
           [ -f "$EAS_LOCAL_BUILD_ARTIFACTS_DIR/app.ipa" ] || { echo "no ipa produced"; exit 1; }
           echo "ipa $(du -m "$EAS_LOCAL_BUILD_ARTIFACTS_DIR/app.ipa" | cut -f1) MB (stays on this runner)"
 
-      - name: Submit (eas submit --path)
+      - name: Submit (eas submit --path, App Store Connect key stored on EAS)
         if: inputs.mode == 'submit'
         working-directory: app
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
         run: |
-          if [ -n "$ASC_KEY_P8" ]; then
-            umask 077
-            printf '%s' "$ASC_KEY_P8" > "$RUNNER_TEMP/asc.p8"
-            export EXPO_ASC_API_KEY_PATH="$RUNNER_TEMP/asc.p8" EXPO_ASC_KEY_ID="$ASC_KEY_ID" EXPO_ASC_ISSUER_ID="$ASC_ISSUER_ID"
-          fi
           bash ../harness/scripts/safe-run.sh "$RUNNER_TEMP/submit.log" \
             eas submit --platform ios --profile "$PROFILE" --path "$EAS_LOCAL_BUILD_ARTIFACTS_DIR/app.ipa" --non-interactive
           echo "submitted; follow the result in App Store Connect / expo.dev"
@@ -190,7 +186,7 @@ jobs:
       - name: Clean up signing files and outputs
         if: always()
         run: |
-          rm -rf "$RUNNER_TEMP/out" "$RUNNER_TEMP/eas-work" "$RUNNER_TEMP/asc.p8" "$HOME/.expo" app
+          rm -rf "$RUNNER_TEMP/out" "$RUNNER_TEMP/eas-work" "$RUNNER_TEMP"/*.log "$HOME/.expo" "$HOME/.app-store" "$HOME/Library/MobileDevice/Provisioning Profiles" app
           security list-keychains -d user | grep -v login | xargs -I{} security delete-keychain {} 2>/dev/null || true
           echo "cleaned"
 
@@ -260,9 +256,12 @@ jobs:
 
       - name: Install packages and eas-cli
         working-directory: app
+        env:
+          EAS_CLI: ${{ inputs.eas_cli }}
         run: |
+          [[ "$EAS_CLI" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "eas_cli must be x.y.z"; exit 1; }
           bash ../harness/scripts/safe-run.sh "$RUNNER_TEMP/npm.log" npm ci --no-audit --no-fund
-          bash ../harness/scripts/safe-run.sh "$RUNNER_TEMP/eascli.log" npm i -g "eas-cli@${{ inputs.eas_cli }}"
+          bash ../harness/scripts/safe-run.sh "$RUNNER_TEMP/eascli.log" npm i -g "eas-cli@$EAS_CLI"
           echo "eas-cli $(eas --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
 
       - name: Mask app identifiers
