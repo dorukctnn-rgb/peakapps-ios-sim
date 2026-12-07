@@ -25,9 +25,8 @@ const words = (c: Cap) =>
     const bare = w.replace(/[^\w.]/g, '').toLowerCase();
     const hot = (c.hi ?? []).some((h) => h.toLowerCase() === bare);
     return (
-      <span key={i} style={{color: hot ? LIME : '#FFFFFF'}}>
+      <span key={i} style={{color: hot ? LIME : '#FFFFFF', display: 'inline-block', margin: '0 0.17em'}}>
         {w}
-        {' '}
       </span>
     );
   });
@@ -75,7 +74,7 @@ const Sticker: React.FC<{text: string}> = ({text}) => {
           padding: '12px 26px 14px',
           fontFamily: SYS,
           fontWeight: 800,
-          fontSize: 52,
+          fontSize: 58,
           boxShadow: '0 6px 20px rgba(0,0,0,0.35)',
         }}
       >
