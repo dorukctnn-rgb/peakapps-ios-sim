@@ -152,13 +152,16 @@ jobs:
           APP_ENV: ${{ secrets[format('ENV_{0}', inputs.app_key)] }}
         run: |
           [ -z "$APP_ENV" ] && { echo "no ENV_ secret for this app"; exit 0; }
-          while IFS= read -r line; do
+          while IFS= read -r line || [ -n "$line" ]; do
+            line="$(printf '%s' "$line" | tr -d '\r')"
             [ -z "$line" ] && continue
             k="${line%%=*}"; v="${line#*=}"
-            echo "::add-mask::$v"
+            v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
+            [[ "$k" =~ ^[A-Z_][A-Z0-9_]*$ ]] || { echo "skipped a line with a bad name"; continue; }
+            [ -n "$v" ] && echo "::add-mask::$v"
             { echo "$k<<__EOF__"; echo "$v"; echo "__EOF__"; } >> "$GITHUB_ENV"
+            echo "$k set: $([ -n "$v" ] && echo yes || echo EMPTY)"
           done <<< "$APP_ENV"
-          echo "secret env vars loaded: $(grep -c '=' <<< "$APP_ENV")"
 
       - name: Build (eas build --local)
         if: inputs.mode != 'check'
@@ -276,13 +279,16 @@ jobs:
           APP_ENV: ${{ secrets[format('ENV_{0}', inputs.app_key)] }}
         run: |
           [ -z "$APP_ENV" ] && { echo "no ENV_ secret for this app"; exit 0; }
-          while IFS= read -r line; do
+          while IFS= read -r line || [ -n "$line" ]; do
+            line="$(printf '%s' "$line" | tr -d '\r')"
             [ -z "$line" ] && continue
             k="${line%%=*}"; v="${line#*=}"
-            echo "::add-mask::$v"
+            v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
+            [[ "$k" =~ ^[A-Z_][A-Z0-9_]*$ ]] || { echo "skipped a line with a bad name"; continue; }
+            [ -n "$v" ] && echo "::add-mask::$v"
             { echo "$k<<__EOF__"; echo "$v"; echo "__EOF__"; } >> "$GITHUB_ENV"
+            echo "$k set: $([ -n "$v" ] && echo yes || echo EMPTY)"
           done <<< "$APP_ENV"
-          echo "secret env vars loaded: $(grep -c '=' <<< "$APP_ENV")"
 
       - name: Build (eas build --local)
         if: inputs.mode != 'check'
