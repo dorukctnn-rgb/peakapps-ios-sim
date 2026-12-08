@@ -1,0 +1,131 @@
+# Hand pose benchmark (Temaru spike, 8 Dec 2026): Apple Vision VNDetectHumanHandPoseRequest on a free macOS runner.
+# Reads ONLY public data: an openly licensed image dataset (downloaded from its source on the runner) or synthetic
+# renders (release asset of this repo). Writes joint coordinates (numbers only, no images) as a short-lived artifact.
+# No secrets are used. No app code is checked out. Separate from sim-test.yml and its concurrency group.
+#
+#   gh workflow run handpose-eval.yml -R <owner>/peakapps-ios-sim -f source=asl -f mode=probe
+#   gh workflow run handpose-eval.yml -R <owner>/peakapps-ios-sim -f source=asl -f mode=run -f labels=A,I,U,E,O
+#   gh workflow run handpose-eval.yml -R <owner>/peakapps-ios-sim -f source=synth -f mode=run
+#
+# Dataset credit (CC BY 4.0): E. Cabana, "American Sign Language Image Dataset (fingerspelling original + keypoints +
+# evaluation)", Mendeley Data, V1, 2026, doi:10.17632/97yd3b5f5h.1
+name: handpose-eval
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: "asl (Mendeley CC BY 4.0 dataset) or synth (release asset handpose-synth)"
+        required: true
+        default: asl
+        type: choice
+        options: [asl, synth]
+      mode:
+        description: "probe = list dataset folders only; run = Vision on a sample"
+        required: true
+        default: probe
+        type: choice
+        options: [probe, run]
+      labels:
+        description: "comma list of label folder names, or all"
+        required: true
+        default: all
+      per_label:
+        description: "images per label"
+        required: true
+        default: "150"
+      path_filter:
+        description: "only folders whose path contains this text (asl)"
+        required: false
+        default: ""
+      synth_tag:
+        description: "release tag that holds synth.zip"
+        required: false
+        default: handpose-synth-v1
+      max_side:
+        description: "resize longest side before Vision (0 = original)"
+        required: false
+        default: "0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: handpose-eval
+  cancel-in-progress: false
+
+jobs:
+  eval:
+    if: github.actor == github.repository_owner
+    runs-on: macos-26
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      SRC: ${{ inputs.source }}
+      MODE: ${{ inputs.mode }}
+      LABELS: ${{ inputs.labels }}
+      PER: ${{ inputs.per_label }}
+      PFILTER: ${{ inputs.path_filter }}
+      SYNTH_TAG: ${{ inputs.synth_tag }}
+      MAXSIDE: ${{ inputs.max_side }}
+      ASL_URL: https://data.mendeley.com/public-files/datasets/97yd3b5f5h/files/3c02e92d-6897-46b9-b724-75dceba55f62/file_downloaded
+      ASL_SHA: f3825907d0355d37fb559a3357026818ef3184eb69bb9845ca80c62503f2b8a6
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Validate inputs
+        run: |
+          [[ "$PER" =~ ^[0-9]{1,4}$ ]] || { echo "per_label must be a number"; exit 1; }
+          [[ "$MAXSIDE" =~ ^[0-9]{1,4}$ ]] || { echo "max_side must be a number"; exit 1; }
+          [[ "$LABELS" =~ ^[A-Za-z0-9_,.\ -]+$ ]] || { echo "labels: letters, digits, comma"; exit 1; }
+          [[ "$PFILTER" =~ ^[A-Za-z0-9_.\ -]*$ ]] || { echo "path_filter: plain text"; exit 1; }
+          [[ "$SYNTH_TAG" =~ ^[A-Za-z0-9_.-]+$ ]] || { echo "synth_tag: plain text"; exit 1; }
+
+      - name: Build Vision tool
+        run: |
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$X" ] && sudo xcode-select -s "$X"
+          sw_vers -productVersion; sysctl -n machdep.cpu.brand_string; sysctl -n hw.ncpu
+          swiftc -O spikes/handpose/handpose.swift -o "$RUNNER_TEMP/handpose" > "$RUNNER_TEMP/swiftc.log" 2>&1 || { grep -E "error" "$RUNNER_TEMP/swiftc.log" | head -20; exit 1; }
+          echo "tool built"
+
+      - name: Get data
+        run: |
+          mkdir -p "$RUNNER_TEMP/data"
+          if [ "$SRC" = asl ]; then
+            curl -sSL --retry 3 -o "$RUNNER_TEMP/asl.zip" "$ASL_URL"
+            echo "$ASL_SHA  $RUNNER_TEMP/asl.zip" | shasum -a 256 -c - > /dev/null && echo "sha ok"
+            if [ "$MODE" = probe ]; then
+              unzip -Z1 "$RUNNER_TEMP/asl.zip" | awk -F/ '{ d=$1; for(i=2;i<NF && i<=4;i++) d=d"/"$i; c[d]++ } END { for (k in c) print c[k]"\t"k }' | sort -k2 | head -400
+              exit 0
+            fi
+            if [ -n "$PFILTER" ]; then unzip -q "$RUNNER_TEMP/asl.zip" "*${PFILTER}*" -d "$RUNNER_TEMP/data"; else unzip -q "$RUNNER_TEMP/asl.zip" -d "$RUNNER_TEMP/data"; fi
+            rm -f "$RUNNER_TEMP/asl.zip"
+          else
+            curl -sSL --retry 3 -o "$RUNNER_TEMP/synth.zip" "https://github.com/${GITHUB_REPOSITORY}/releases/download/${SYNTH_TAG}/synth.zip"
+            unzip -q "$RUNNER_TEMP/synth.zip" -d "$RUNNER_TEMP/data"
+            [ "$MODE" = probe ] && { find "$RUNNER_TEMP/data" -type d | sed "s|$RUNNER_TEMP/data||" | head -100; exit 0; }
+          fi
+          python3 spikes/handpose/sample.py "$RUNNER_TEMP/data" "$RUNNER_TEMP/list.tsv" "$PER" "$LABELS" "$PFILTER"
+
+      - name: Run Vision
+        if: inputs.mode == 'run'
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          "$RUNNER_TEMP/handpose" "$RUNNER_TEMP/list.tsv" "$RUNNER_TEMP/out/keypoints-$SRC.jsonl" "$MAXSIDE"
+          printf 'source=%s labels=%s per_label=%s max_side=%s\n' "$SRC" "$LABELS" "$PER" "$MAXSIDE" > "$RUNNER_TEMP/out/meta.txt"
+          sw_vers -productVersion >> "$RUNNER_TEMP/out/meta.txt"; sysctl -n machdep.cpu.brand_string >> "$RUNNER_TEMP/out/meta.txt"
+          echo "Joint coordinates derived from: E. Cabana, American Sign Language Image Dataset, Mendeley Data V1 2026, doi:10.17632/97yd3b5f5h.1, CC BY 4.0 (asl source); synthetic renders of the WebXR generic-hand model, MIT (synth source)." > "$RUNNER_TEMP/out/ATTRIBUTION.txt"
+          gzip -9 "$RUNNER_TEMP/out/keypoints-$SRC.jsonl"
+
+      - name: Upload joint coordinates
+        if: inputs.mode == 'run'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: handpose-${{ inputs.source }}
+          path: ${{ runner.temp }}/out
+          retention-days: 7
