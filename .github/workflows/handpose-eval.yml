@@ -1,25 +1,26 @@
 # Hand pose benchmark (Temaru spike, 8 Dec 2026): Apple Vision VNDetectHumanHandPoseRequest on a free macOS runner.
-# Reads ONLY public data: an openly licensed image dataset (downloaded from its source on the runner) or synthetic
+# Reads ONLY public data: openly licensed image datasets (downloaded from their source on the runner) or synthetic
 # renders (release asset of this repo). Writes joint coordinates (numbers only, no images) as a short-lived artifact.
 # No secrets are used. No app code is checked out. Separate from sim-test.yml and its concurrency group.
 #
-#   gh workflow run handpose-eval.yml -R <owner>/peakapps-ios-sim -f source=asl -f mode=probe
-#   gh workflow run handpose-eval.yml -R <owner>/peakapps-ios-sim -f source=asl -f mode=run -f labels=A,I,U,E,O
+#   gh workflow run handpose-eval.yml -R <owner>/peakapps-ios-sim -f source=hagrid -f mode=probe
+#   gh workflow run handpose-eval.yml -R <owner>/peakapps-ios-sim -f source=libras -f mode=run
 #   gh workflow run handpose-eval.yml -R <owner>/peakapps-ios-sim -f source=synth -f mode=run
 #
-# Dataset credit (CC BY 4.0): E. Cabana, "American Sign Language Image Dataset (fingerspelling original + keypoints +
-# evaluation)", Mendeley Data, V1, 2026, doi:10.17632/97yd3b5f5h.1
+# Data credits: HaGRID (Kapitanov et al.), 512p classification copy by cj-mills on Hugging Face, CC BY-SA 4.0;
+# Brazilian Sign Language Alphabet Dataset (joyzinhw, Hugging Face), MIT; synthetic renders of the WebXR
+# generic-hand model (Amazon, MIT).
 name: handpose-eval
 
 on:
   workflow_dispatch:
     inputs:
       source:
-        description: "asl (Mendeley CC BY 4.0 dataset) or synth (release asset handpose-synth)"
+        description: "hagrid (CC BY-SA 4.0), libras (MIT) or synth (release asset)"
         required: true
-        default: asl
+        default: synth
         type: choice
-        options: [asl, synth]
+        options: [hagrid, libras, synth]
       mode:
         description: "probe = list dataset folders only; run = Vision on a sample"
         required: true
@@ -35,7 +36,7 @@ on:
         required: true
         default: "150"
       path_filter:
-        description: "only folders whose path contains this text (asl)"
+        description: "only folders whose path contains this text (hagrid)"
         required: false
         default: ""
       synth_tag:
@@ -70,8 +71,7 @@ jobs:
       PFILTER: ${{ inputs.path_filter }}
       SYNTH_TAG: ${{ inputs.synth_tag }}
       MAXSIDE: ${{ inputs.max_side }}
-      ASL_URL: https://data.mendeley.com/public-files/datasets/97yd3b5f5h/files/3c02e92d-6897-46b9-b724-75dceba55f62/file_downloaded
-      ASL_SHA: f3825907d0355d37fb559a3357026818ef3184eb69bb9845ca80c62503f2b8a6
+      HAGRID_URL: https://huggingface.co/datasets/cj-mills/hagrid-classification-512p-no-gesture-150k-zip/resolve/main/hagrid-classification-512p-no-gesture-150k.zip
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -96,20 +96,27 @@ jobs:
       - name: Get data
         run: |
           mkdir -p "$RUNNER_TEMP/data"
-          if [ "$SRC" = asl ]; then
-            curl -sSL --retry 3 -o "$RUNNER_TEMP/asl.zip" "$ASL_URL"
-            echo "$ASL_SHA  $RUNNER_TEMP/asl.zip" | shasum -a 256 -c - > /dev/null && echo "sha ok"
-            if [ "$MODE" = probe ]; then
-              unzip -Z1 "$RUNNER_TEMP/asl.zip" | awk -F/ '{ d=$1; for(i=2;i<NF && i<=4;i++) d=d"/"$i; c[d]++ } END { for (k in c) print c[k]"\t"k }' | sort -k2 | head -400
-              exit 0
-            fi
-            if [ -n "$PFILTER" ]; then unzip -q "$RUNNER_TEMP/asl.zip" "*${PFILTER}*" -d "$RUNNER_TEMP/data"; else unzip -q "$RUNNER_TEMP/asl.zip" -d "$RUNNER_TEMP/data"; fi
-            rm -f "$RUNNER_TEMP/asl.zip"
-          else
-            curl -sSL --retry 3 -o "$RUNNER_TEMP/synth.zip" "https://github.com/${GITHUB_REPOSITORY}/releases/download/${SYNTH_TAG}/synth.zip"
-            unzip -q "$RUNNER_TEMP/synth.zip" -d "$RUNNER_TEMP/data"
-            [ "$MODE" = probe ] && { find "$RUNNER_TEMP/data" -type d | sed "s|$RUNNER_TEMP/data||" | head -100; exit 0; }
-          fi
+          case "$SRC" in
+            hagrid)
+              curl -sSL --retry 3 -o "$RUNNER_TEMP/src.zip" "$HAGRID_URL"
+              if [ "$MODE" = probe ]; then
+                unzip -Z1 "$RUNNER_TEMP/src.zip" | awk -F/ '{ d=$1; for(i=2;i<NF && i<=3;i++) d=d"/"$i; c[d]++ } END { for (k in c) print c[k]" "k }' | sort -k2 | head -200
+                exit 0
+              fi
+              if [ "$LABELS" = all ]; then unzip -q "$RUNNER_TEMP/src.zip" -d "$RUNNER_TEMP/data"
+              else
+                pats=(); IFS=',' read -ra L <<< "$LABELS"; for l in "${L[@]}"; do pats+=("*/$l/*"); done
+                unzip -q "$RUNNER_TEMP/src.zip" "${pats[@]}" -d "$RUNNER_TEMP/data"
+              fi
+              rm -f "$RUNNER_TEMP/src.zip" ;;
+            libras)
+              python3 spikes/handpose/hf_get.py joyzinhw/Brazilian-Sign-Language-Alphabet-Dataset Brazilian-Sign-Language-Alphabet-Dataset "$RUNNER_TEMP/data" "$LABELS"
+              [ "$MODE" = probe ] && { for d in "$RUNNER_TEMP"/data/*; do echo "$(ls "$d" | wc -l) $(basename "$d") $(sips -g pixelWidth -g pixelHeight "$(ls -d "$d"/* | head -1)" | tail -2 | tr -s ' ' | tr '\n' ' ')"; done; exit 0; } ;;
+            synth)
+              curl -sSL --retry 3 -o "$RUNNER_TEMP/src.zip" "https://github.com/${GITHUB_REPOSITORY}/releases/download/${SYNTH_TAG}/synth.zip"
+              unzip -q "$RUNNER_TEMP/src.zip" -d "$RUNNER_TEMP/data"
+              [ "$MODE" = probe ] && { find "$RUNNER_TEMP/data" -type d | sed "s|$RUNNER_TEMP/data||" | head -100; exit 0; } ;;
+          esac
           python3 spikes/handpose/sample.py "$RUNNER_TEMP/data" "$RUNNER_TEMP/list.tsv" "$PER" "$LABELS" "$PFILTER"
 
       - name: Run Vision
@@ -119,7 +126,7 @@ jobs:
           "$RUNNER_TEMP/handpose" "$RUNNER_TEMP/list.tsv" "$RUNNER_TEMP/out/keypoints-$SRC.jsonl" "$MAXSIDE"
           printf 'source=%s labels=%s per_label=%s max_side=%s\n' "$SRC" "$LABELS" "$PER" "$MAXSIDE" > "$RUNNER_TEMP/out/meta.txt"
           sw_vers -productVersion >> "$RUNNER_TEMP/out/meta.txt"; sysctl -n machdep.cpu.brand_string >> "$RUNNER_TEMP/out/meta.txt"
-          echo "Joint coordinates derived from: E. Cabana, American Sign Language Image Dataset, Mendeley Data V1 2026, doi:10.17632/97yd3b5f5h.1, CC BY 4.0 (asl source); synthetic renders of the WebXR generic-hand model, MIT (synth source)." > "$RUNNER_TEMP/out/ATTRIBUTION.txt"
+          echo "Joint coordinates derived from: HaGRID (Kapitanov et al.; 512p copy cj-mills/hagrid-classification-512p-no-gesture-150k-zip), CC BY-SA 4.0 (hagrid); Brazilian Sign Language Alphabet Dataset (joyzinhw, Hugging Face), MIT (libras); synthetic renders of the WebXR generic-hand model, MIT (synth). Shared under the same licenses." > "$RUNNER_TEMP/out/ATTRIBUTION.txt"
           gzip -9 "$RUNNER_TEMP/out/keypoints-$SRC.jsonl"
 
       - name: Upload joint coordinates
