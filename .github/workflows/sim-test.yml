@@ -46,6 +46,10 @@ on:
         default: macos-latest
         type: choice
         options: [macos-latest, macos-26, macos-15]
+      setup:
+        description: "Optional script in the app repo run before the flows (e.g. a temporary local test server), empty = none"
+        required: false
+        default: ""
       max_minutes:
         description: "Job limit in minutes (max 350). Cells that would not finish are skipped and recorded as skipped."
         required: true
@@ -205,6 +209,21 @@ jobs:
           }
           JS
           awk -F'\t' '{print $1 ": " $3 " on " $4}' "$RUNNER_TEMP/devices.tsv"
+
+      - name: App test setup (optional)
+        if: inputs.setup != ''
+        working-directory: app
+        env:
+          SETUP: ${{ inputs.setup }}
+        run: |
+          # A script from the app repo (no secrets in this step). Its output goes to a file; only "SETUP:" lines are shown.
+          case "$SETUP" in /*|*..*) echo "setup must be a relative path inside the app repo"; exit 1;; esac
+          [ -f "$SETUP" ] || { echo "setup script not found"; exit 1; }
+          if ! bash "$SETUP" > "$RUNNER_TEMP/setup.log" 2>&1; then
+            grep -E "^SETUP:" "$RUNNER_TEMP/setup.log" | cut -c1-200
+            echo "setup failed"; exit 1
+          fi
+          grep -E "^SETUP:" "$RUNNER_TEMP/setup.log" | cut -c1-200 || true
 
       - name: Run the matrix
         id: matrix
