@@ -70,8 +70,6 @@ jobs:
       run:
         shell: bash
     env:
-      APP_REPO: ${{ inputs.app_repo }}
-      SCHEME: ${{ inputs.scheme }}
       DEVICES: ${{ inputs.devices }}
       LANGS: ${{ inputs.langs }}
       SIZES: ${{ inputs.sizes }}
@@ -89,9 +87,14 @@ jobs:
           APP_REPO_PAT: ${{ secrets.APP_REPO_PAT }}
         run: |
           echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
-          # Hide the private repo name and scheme from the (public) log from here on.
+          # app_repo and scheme are read from the event file, not from env: GitHub prints a step's env before any mask works.
+          APP_REPO=$(jq -r '.inputs.app_repo // ""' "$GITHUB_EVENT_PATH")
+          SCHEME=$(jq -r '.inputs.scheme // ""' "$GITHUB_EVENT_PATH")
+          echo "::add-mask::$APP_REPO"
           echo "::add-mask::${APP_REPO##*/}"
+          echo "::add-mask::${APP_REPO%%/*}"
           echo "::add-mask::$SCHEME"
+          { echo "APP_REPO=$APP_REPO"; echo "SCHEME=$SCHEME"; } >> "$GITHUB_ENV"
           if [ -z "$APP_REPO_PAT" ]; then
             echo "The APP_REPO_PAT secret is missing in this repo (Settings > Secrets and variables > Actions)."
             exit 1

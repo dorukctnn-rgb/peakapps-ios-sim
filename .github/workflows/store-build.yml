@@ -83,7 +83,6 @@ jobs:
     env:
       MODE: ${{ inputs.mode }}
       PROFILE: ${{ inputs.profile }}
-      APP_REPO: ${{ inputs.app_repo }}
       CI: "1"
       EXPO_NO_TELEMETRY: "1"
       EAS_NO_VCS: "1"
@@ -96,8 +95,12 @@ jobs:
         run: |
           echo "EAS_LOCAL_BUILD_WORKINGDIR=$RUNNER_TEMP/eas-work" >> "$GITHUB_ENV"
           echo "EAS_LOCAL_BUILD_ARTIFACTS_DIR=$RUNNER_TEMP/out" >> "$GITHUB_ENV"
+          # app_repo is read from the event file, not from env: GitHub prints a step's env before any mask works.
+          APP_REPO=$(jq -r '.inputs.app_repo // ""' "$GITHUB_EVENT_PATH")
+          echo "::add-mask::$APP_REPO"
           echo "::add-mask::${APP_REPO##*/}"
           echo "::add-mask::${APP_REPO%%/*}"
+          echo "APP_REPO=$APP_REPO" >> "$GITHUB_ENV"
           [ -n "$APP_REPO_PAT" ] || { echo "APP_REPO_PAT missing"; exit 1; }
           if [ "$MODE" != check ] && [ -z "$EXPO_TOKEN" ]; then echo "EXPO_TOKEN missing in environment store-release"; exit 1; fi
           echo "secrets present"
@@ -204,7 +207,6 @@ jobs:
     env:
       MODE: ${{ inputs.mode }}
       PROFILE: ${{ inputs.profile }}
-      APP_REPO: ${{ inputs.app_repo }}
       CI: "1"
       EXPO_NO_TELEMETRY: "1"
       EAS_NO_VCS: "1"
@@ -217,8 +219,12 @@ jobs:
         run: |
           echo "EAS_LOCAL_BUILD_WORKINGDIR=$RUNNER_TEMP/eas-work" >> "$GITHUB_ENV"
           echo "EAS_LOCAL_BUILD_ARTIFACTS_DIR=$RUNNER_TEMP/out" >> "$GITHUB_ENV"
+          # app_repo is read from the event file, not from env: GitHub prints a step's env before any mask works.
+          APP_REPO=$(jq -r '.inputs.app_repo // ""' "$GITHUB_EVENT_PATH")
+          echo "::add-mask::$APP_REPO"
           echo "::add-mask::${APP_REPO##*/}"
           echo "::add-mask::${APP_REPO%%/*}"
+          echo "APP_REPO=$APP_REPO" >> "$GITHUB_ENV"
           [ -n "$APP_REPO_PAT" ] || { echo "APP_REPO_PAT missing"; exit 1; }
           if [ "$MODE" != check ] && [ -z "$EXPO_TOKEN" ]; then echo "EXPO_TOKEN missing in environment store-release"; exit 1; fi
           echo "secrets present"
