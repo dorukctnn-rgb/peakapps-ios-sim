@@ -59,7 +59,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: sim-test
+  group: sim-test-${{ inputs.app_repo }}
   cancel-in-progress: false
 
 jobs:
