@@ -57,10 +57,10 @@ jobs:
     defaults:
       run:
         shell: bash
+    # app_repo and app are NOT in this env block: GitHub prints a step's env and script before any mask works,
+    # so the first step reads them from the event file, masks them, then exports them through GITHUB_ENV.
     env:
-      APP_REPO: ${{ inputs.app_repo }}
       REF: ${{ inputs.ref }}
-      APP: ${{ inputs.app }}
       LOCALES: ${{ inputs.locales }}
       MINUTES: ${{ inputs.minutes }}
       CI: "1"
@@ -70,6 +70,9 @@ jobs:
         env:
           APP_REPO_PAT: ${{ secrets.APP_REPO_PAT }}
         run: |
+          APP_REPO=$(jq -r '.inputs.app_repo // ""' "$GITHUB_EVENT_PATH")
+          APP=$(jq -r '.inputs.app // ""' "$GITHUB_EVENT_PATH")
+          echo "::add-mask::$APP_REPO"
           echo "::add-mask::${APP_REPO##*/}"
           echo "::add-mask::${APP_REPO%%/*}"
           echo "::add-mask::$APP"
@@ -79,6 +82,7 @@ jobs:
           [[ "$APP" =~ ^[A-Za-z0-9_.-]+$ ]] && [[ "$APP" != *..* ]] || { echo "app must be a plain folder name"; exit 1; }
           [[ "$LOCALES" =~ ^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,4})?(,[A-Za-z]{2,3}(-[A-Za-z0-9]{2,4})?)*$ ]] || { echo "locales must look like en-US,tr-TR"; exit 1; }
           [[ "$MINUTES" =~ ^[0-9]{1,2}$ ]] && [ "$MINUTES" -ge 1 ] && [ "$MINUTES" -le 40 ] || { echo "minutes must be 1-40"; exit 1; }
+          { echo "APP_REPO=$APP_REPO"; echo "APP=$APP"; } >> "$GITHUB_ENV"
           echo "inputs ok, secret present"
 
       - name: Free disk space
