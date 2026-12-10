@@ -45,7 +45,7 @@ on:
         required: true
         default: macos-latest
         type: choice
-        options: [macos-latest, macos-26, macos-15]
+        options: [macos-latest, macos-26, macos-15, macos-15-intel]
       setup:
         description: "Optional script in the app repo run before the flows (e.g. a temporary local test server), empty = none"
         required: false
