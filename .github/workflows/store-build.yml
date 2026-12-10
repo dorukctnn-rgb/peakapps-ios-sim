@@ -128,7 +128,7 @@ jobs:
         run: |
           X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
           [ -n "$X" ] && sudo xcode-select -s "$X"
-          xcodebuild -version | head -1
+          xcodebuild -version | sed -n 1p  # sed reads to the end: head closed the pipe early and xcodebuild aborted (run 48523742752)
           command -v pod >/dev/null || sudo gem install cocoapods -N > "$RUNNER_TEMP/gem.log" 2>&1
           command -v fastlane >/dev/null || brew install fastlane > "$RUNNER_TEMP/brew.log" 2>&1
           echo "pod $(pod --version)"; echo "fastlane $(fastlane --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
