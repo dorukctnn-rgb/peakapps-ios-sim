@@ -60,7 +60,7 @@ on:
         type: choice
         options: [check, build, submit]
       runner:
-        description: "macOS image for iOS (macos-15-intel when arm64 capacity is short: 'not acquired by Runner' on 10 Dec)"
+        description: "macOS image for iOS (macos-15-intel has only Xcode 26.3: Expo SDK 57 does not compile there (10 Dec))"
         required: true
         default: macos-26
         type: choice
