@@ -59,6 +59,12 @@ on:
         default: check
         type: choice
         options: [check, build, submit]
+      runner:
+        description: "macOS image for iOS (macos-15-intel when arm64 capacity is short: 'not acquired by Runner' on 10 Dec)"
+        required: true
+        default: macos-26
+        type: choice
+        options: [macos-26, macos-15, macos-15-intel]
       eas_cli:
         description: "eas-cli version (pinned)"
         required: true
@@ -74,7 +80,7 @@ concurrency:
 jobs:
   ios:
     if: inputs.platform == 'ios' && github.actor == github.repository_owner
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     environment: store-release
     timeout-minutes: 120
     defaults:
