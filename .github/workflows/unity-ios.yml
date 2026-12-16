@@ -1,0 +1,115 @@
+# Puffball Panic (Unity) iOS -> TestFlight on a FREE macOS runner of the PUBLIC repo peakapps-ios-sim.
+# Same safety rules as store-build.yml: workflow_dispatch only, owner only, secrets only in environment store-release (main only),
+# every heavy command logs to $RUNNER_TEMP through scripts/safe-run.sh, no artifacts, no cache, cleanup at the end.
+# Input: the Xcode export on branch ios of the private builds repo (Tools/ios-push.sh --no-export), read with a read-only deploy key.
+# Secrets (environment store-release): RC_DEPLOY_KEY (read-only deploy key of the builds repo), RC_ASC_KEY_ID, RC_ASC_ISSUER_ID,
+#   RC_ASC_P8 (App Manager key "Codemagic Rope Crew"), RC_CERT_KEY (iOS distribution certificate private key).
+# Start: gh workflow run unity-ios.yml -R dorukctnn-rgb/peakapps-ios-sim -f build_number=110 -f mode=upload
+name: unity-ios
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_number: { description: "CFBundleVersion (last upload 108)", required: true, default: "110" }
+      mode: { description: "check | build | upload", required: true, default: check, type: choice, options: [check, build, upload] }
+      runner: { description: "macOS image", required: true, default: macos-26, type: choice, options: [macos-26, macos-15] }
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unity-ios
+  cancel-in-progress: false
+
+jobs:
+  ios:
+    if: github.actor == github.repository_owner
+    runs-on: ${{ inputs.runner || 'macos-26' }}
+    environment: store-release
+    timeout-minutes: 150
+    defaults: { run: { shell: bash } }
+    env:
+      MODE: ${{ inputs.mode }}
+      BN: ${{ inputs.build_number }}
+    steps:
+      - name: Check inputs and secrets
+        env:
+          K: ${{ secrets.RC_DEPLOY_KEY }}
+          A: ${{ secrets.RC_ASC_P8 }}
+          C: ${{ secrets.RC_CERT_KEY }}
+        run: |
+          [[ "$BN" =~ ^[0-9]+$ ]] || { echo "build_number must be digits"; exit 1; }
+          [ -n "$K" ] || { echo "RC_DEPLOY_KEY missing"; exit 1; }
+          if [ "$MODE" != check ]; then [ -n "$A" ] && [ -n "$C" ] || { echo "signing secrets missing"; exit 1; }; fi
+          echo "::add-mask::com.peakapps.ropecrew"
+          echo "secrets present"
+
+      - name: Harness checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { path: harness, persist-credentials: false }
+
+      - name: Export checkout (private, read-only deploy key, LFS)
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: dorukctnn-rgb/ropecrew-builds
+          ref: ios
+          ssh-key: ${{ secrets.RC_DEPLOY_KEY }}
+          lfs: true
+          path: app
+          persist-credentials: false
+
+      - name: Xcode and tools
+        run: |
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1); [ -n "$X" ] && sudo xcode-select -s "$X"
+          xcodebuild -version | sed -n 1p
+          bash harness/scripts/safe-run.sh "$RUNNER_TEMP/pip.log" python3 -m pip install --break-system-packages "codemagic-cli-tools==0.61.*"
+          df -h "$GITHUB_WORKSPACE" | tail -1 | awk '{print "free " $4}'
+          [ -d app/Unity-iPhone.xcodeproj ] && echo "export present ($(du -sh app | cut -f1))"
+
+      - name: Signing files (App Store profile, created if missing)
+        if: inputs.mode != 'check'
+        working-directory: app
+        env:
+          APP_STORE_CONNECT_KEY_IDENTIFIER: ${{ secrets.RC_ASC_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.RC_ASC_ISSUER_ID }}
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.RC_ASC_P8 }}
+          CERTIFICATE_PRIVATE_KEY: ${{ secrets.RC_CERT_KEY }}
+        run: |
+          bash ../harness/scripts/safe-run.sh "$RUNNER_TEMP/kc.log" keychain initialize
+          bash ../harness/scripts/safe-run.sh "$RUNNER_TEMP/sign.log" app-store-connect fetch-signing-files com.peakapps.ropecrew --type IOS_APP_STORE --create
+          bash ../harness/scripts/safe-run.sh "$RUNNER_TEMP/kc2.log" keychain add-certificates
+          bash ../harness/scripts/safe-run.sh "$RUNNER_TEMP/prof.log" xcode-project use-profiles
+
+      - name: Build number + export compliance
+        if: inputs.mode != 'check'
+        working-directory: app
+        run: |
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BN" Info.plist
+          /usr/libexec/PlistBuddy -c "Add :ITSAppUsesNonExemptEncryption bool false" Info.plist || /usr/libexec/PlistBuddy -c "Set :ITSAppUsesNonExemptEncryption false" Info.plist
+          echo "build $BN, ITSAppUsesNonExemptEncryption=false"
+
+      - name: Build ipa
+        if: inputs.mode != 'check'
+        working-directory: app
+        run: |
+          if [ -f Podfile ]; then bash ../harness/scripts/safe-run.sh "$RUNNER_TEMP/pod.log" pod install; fi
+          if [ -d Unity-iPhone.xcworkspace ]; then W="--workspace Unity-iPhone.xcworkspace"; else W="--project Unity-iPhone.xcodeproj"; fi
+          bash ../harness/scripts/safe-run.sh "$RUNNER_TEMP/build.log" xcode-project build-ipa $W --scheme Unity-iPhone --ipa-directory "$RUNNER_TEMP/out"
+          ls "$RUNNER_TEMP"/out/*.ipa >/dev/null && echo "ipa $(du -m "$RUNNER_TEMP"/out/*.ipa | cut -f1) MB (stays on this runner)"
+
+      - name: Upload to App Store Connect (TestFlight internal)
+        if: inputs.mode == 'upload'
+        env:
+          APP_STORE_CONNECT_KEY_IDENTIFIER: ${{ secrets.RC_ASC_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.RC_ASC_ISSUER_ID }}
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.RC_ASC_P8 }}
+        run: |
+          bash harness/scripts/safe-run.sh "$RUNNER_TEMP/publish.log" app-store-connect publish --path "$(ls "$RUNNER_TEMP"/out/*.ipa | head -1)"
+          echo "uploaded; processing follows in App Store Connect"
+
+      - name: Clean up
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/out" "$RUNNER_TEMP"/*.log "$HOME/Library/MobileDevice/Provisioning Profiles" app
+          security list-keychains -d user | grep -v login | xargs -I{} security delete-keychain {} 2>/dev/null || true
+          echo "cleaned"
