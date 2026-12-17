@@ -94,6 +94,9 @@ jobs:
           xcrun simctl bootstatus "$UDID" -b > /dev/null
           xcrun simctl status_bar "$UDID" override --time 9:41 --batteryState charged --batteryLevel 100 > /dev/null 2>&1 || true
           xcrun simctl install "$UDID" "$APP_PATH"
+          # the game asks for notifications once, in the first lobby: the iOS alert would pause the first scenario (run 50080632890,
+          # course1 stuck at "Show starts in 0:02"). Unity keeps PlayerPrefs in the app's NSUserDefaults: mark it as asked.
+          xcrun simctl spawn "$UDID" defaults write "$BUNDLE_ID" kp_notif_asked -int 1
           echo "UDID=$UDID" >> "$GITHUB_ENV"
           echo "simulator: ${TYPE##*.} on ${RT##*.}"
 
@@ -110,11 +113,14 @@ jobs:
             sleep 3
             T0=$(date +%s)
             SIMCTL_CHILD_KP_AUTOPLAY="$S" xcrun simctl launch --terminate-running-process "$UDID" "$BUNDLE_ID" -kpautoplay "$S" > /dev/null 2>&1 || echo "$S: launch failed"
-            # until the game writes DONE (or 6 min: a hang or a crash is a failure the verdict reports)
-            while [ $(( $(date +%s) - T0 )) -lt 360 ]; do
+            # until the game writes DONE (or 7 min: a hang or a crash is a failure the verdict reports)
+            MISS=0
+            while [ $(( $(date +%s) - T0 )) -lt 420 ]; do
               grep -q "^KPSIM DONE" "$DATA/Documents/kpsim/$NAME.log" 2>/dev/null && break
-              # the app died (no process left 30 s after the launch): stop waiting, the verdict reports the missing DONE
-              if [ $(( $(date +%s) - T0 )) -gt 30 ] && ! xcrun simctl spawn "$UDID" launchctl list 2>/dev/null | grep -q "UIKitApplication:$BUNDLE_ID"; then echo "$S: the app is no longer running"; break; fi
+              # the app died (no process in 3 checks in a row, 30 s after the launch): stop waiting, the verdict reports the missing DONE
+              if [ $(( $(date +%s) - T0 )) -gt 30 ] && ! xcrun simctl spawn "$UDID" launchctl list 2>/dev/null | grep -q "UIKitApplication:$BUNDLE_ID"; then
+                MISS=$((MISS + 1)); [ "$MISS" -ge 3 ] && { echo "$S: the app is no longer running"; break; }
+              else MISS=0; fi
               sleep 5
             done
             sleep 2
