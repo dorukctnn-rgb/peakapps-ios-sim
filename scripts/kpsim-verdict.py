@@ -3,7 +3,7 @@
 # and checks the event counts independently of the game's own CHECK lines:
 #   every scenario: a START, a go and a DONE line (no crash / hang), no CHECK FAIL, never two fall events for one participant
 #                   without a respawn between them (TestFlight 114: "the fall repeats 2-3 times")
-#   course1, spin:  the local finish, qualify + finish events >= the round's target, the round ended (no time-out)
+#   course1, spin:  qualify + finish events >= the round's target, the round ended (no time-out); the local finish is reported
 #   finish:         the same qualify count and NO stall event (a bot standing still at the line: "bots stop at the finish")
 #   fall:           two fall cases (edge, knock), each passed: one fall, one respawn, one cry, one whoosh
 # Prints a short table + per-scenario frame-time stats; exit 1 when any scenario fails. No identifiers are printed.
@@ -28,7 +28,9 @@ def check(name, path):
     if not any(l.startswith("KPSIM DONE") for l in lines):
         fails.append("no DONE line (crash or hang)")
     for l in lines:
-        if l.startswith("KPSIM CHECK") and " FAIL " in l + " ":
+        # local-finishes is information only: 3 of 12 are out in a race and the autopilot Puffball may be one of them (run
+        # 50103898577: course1 9/9 qualified, the local respawned 55 m back and was out); exports before 18 Dec still fail it
+        if l.startswith("KPSIM CHECK") and " FAIL " in l + " " and l.split()[2] != "local-finishes":
             fails.append("game check " + l.split()[2] + " failed")
     evs = []
     for l in lines:
@@ -65,7 +67,7 @@ def check(name, path):
         if summ.get("timeout") == "True":
             fails.append("time-out")
     if base in ("course1", "spin") and go and local_fin != 1:
-        fails.append("missing local finish (%d)" % local_fin)
+        notes.append("the local Puffball did not finish (out of the round, not a failure)")
     if base == "finish" and stalls:
         fails.append("%d bot(s) stopped at the finish line" % stalls)
     if base == "fall" and go:
@@ -88,7 +90,7 @@ def main():
     print("|---|---|---|---|---|---|---|---|---|")
     details = []
     for n in names:
-        fails, st, _ = check(n, os.path.join(d, "sim-%s.log" % n.replace(":", "-")))
+        fails, st, notes = check(n, os.path.join(d, "sim-%s.log" % n.replace(":", "-")))
         bad += 1 if fails else 0
         if st:
             print("| %s | %s | %d | %d | %d/%d | %d | %d | %s / %s | %s / %s |" % (n, "FAIL" if fails else "PASS", st["falls"], st["respawns"], st["qualified"], st["target"],
@@ -97,8 +99,10 @@ def main():
             print("| %s | FAIL | - | - | - | - | - | - | - |" % n)
         for f in fails:
             details.append("- %s: %s" % (n, f))
+        for x in notes:
+            details.append("- %s (note): %s" % (n, x))
     if details:
-        print("\nFailures:")
+        print("\nFailures and notes:")
         print("\n".join(details))
     sys.exit(1 if bad else 0)
 
