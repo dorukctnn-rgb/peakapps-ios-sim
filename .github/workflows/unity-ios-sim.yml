@@ -77,6 +77,10 @@ jobs:
           [ "$rc" -eq 0 ] || exit 1
           APP=$(ls -d "$RUNNER_TEMP"/dd/Build/Products/Release-iphonesimulator/*.app | head -1)
           [ -d "$APP" ] || { echo "no .app produced"; exit 1; }
+          # the Mobile Notifications plugin asks for notifications AT LAUNCH (UnityNotificationRequestAuthorizationOnAppLaunch = true
+          # in the export): the iOS alert pauses the game in the first lobby (runs 50080632890, 50088973404, 50094473389). The
+          # simulator copy turns only that off (the .app is unsigned here); everything else is the TestFlight build.
+          /usr/libexec/PlistBuddy -c "Set :UnityNotificationRequestAuthorizationOnAppLaunch false" "$APP/Info.plist" 2>/dev/null && echo "launch-time notification ask off (simulator copy only)"
           BID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
           echo "::add-mask::$BID"
           { echo "APP_PATH=$APP"; echo "BUNDLE_ID=$BID"; } >> "$GITHUB_ENV"
