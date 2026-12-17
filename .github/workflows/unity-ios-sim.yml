@@ -94,9 +94,13 @@ jobs:
           xcrun simctl bootstatus "$UDID" -b > /dev/null
           xcrun simctl status_bar "$UDID" override --time 9:41 --batteryState charged --batteryLevel 100 > /dev/null 2>&1 || true
           xcrun simctl install "$UDID" "$APP_PATH"
-          # the game asks for notifications once, in the first lobby: the iOS alert would pause the first scenario (run 50080632890,
-          # course1 stuck at "Show starts in 0:02"). Unity keeps PlayerPrefs in the app's NSUserDefaults: mark it as asked.
-          xcrun simctl spawn "$UDID" defaults write "$BUNDLE_ID" kp_notif_asked -int 1
+          # the game asks for notifications once, in the first lobby: the iOS alert would pause the first scenario (runs 50080632890 and
+          # 50088973404, course1 stuck at "Show starts in 0:02"). Unity keeps PlayerPrefs in the app's NSUserDefaults, i.e. the plist in
+          # the app's OWN data container (simctl spawn defaults writes another domain): mark it as asked there, before the first launch.
+          DATA=$(xcrun simctl get_app_container "$UDID" "$BUNDLE_ID" data)
+          mkdir -p "$DATA/Library/Preferences"
+          /usr/libexec/PlistBuddy -c "Add :kp_notif_asked integer 1" "$DATA/Library/Preferences/$BUNDLE_ID.plist" > /dev/null
+          /usr/libexec/PlistBuddy -c "Print :kp_notif_asked" "$DATA/Library/Preferences/$BUNDLE_ID.plist" | grep -q 1 && echo "notification ask pre-answered"
           echo "UDID=$UDID" >> "$GITHUB_ENV"
           echo "simulator: ${TYPE##*.} on ${RT##*.}"
 
