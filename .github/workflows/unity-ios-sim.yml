@@ -1,0 +1,165 @@
+# Puffball Panic (Unity) on the iOS SIMULATOR: scripted playtests on Metal before a build goes to TestFlight (SIM-TEST.md in the
+# game repo). Free macOS runner of this PUBLIC repo; workflow_dispatch only, owner only.
+# Input: the simulator Xcode export on branch ios-sim of the private builds repo (Tools/ios-push.sh --sim), read with the same
+# read-only deploy key as unity-ios.yml (environment store-release, RC_DEPLOY_KEY). No signing, no other secret.
+# Per scenario: the app is launched with -kpautoplay <scenario> while simctl records the screen; the game writes one KPSIM line
+# per event (fall, respawn, qualify, finish, stall) with frame-time stats and its own checks. scripts/kpsim-verdict.py checks the
+# event counts again and fails the run on a repeated fall, a missing finish or bots that do not qualify.
+# Public run: ONLY the videos and the KPSIM logs are uploaded (artifact, 7 days); never the .app, the export or build logs.
+# Start: gh workflow run unity-ios-sim.yml -R dorukctnn-rgb/peakapps-ios-sim [-f scenarios=course1,spin,fall,finish]
+name: unity-ios-sim
+
+on:
+  workflow_dispatch:
+    inputs:
+      scenarios: { description: "Comma list: course1, spin, fall, finish (name:course_id plays another course)", required: true, default: "course1,spin,fall,finish" }
+      device: { description: "Simulator iPhone", required: true, default: iphone16, type: choice, options: [iphone16, iphone15] }
+      runner: { description: "macOS image", required: true, default: macos-26, type: choice, options: [macos-26, macos-15] }
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unity-ios-sim
+  cancel-in-progress: false
+
+jobs:
+  sim:
+    if: github.actor == github.repository_owner
+    runs-on: ${{ inputs.runner || 'macos-26' }}
+    environment: store-release
+    timeout-minutes: 100
+    defaults: { run: { shell: bash } }
+    env:
+      SCENARIOS: ${{ inputs.scenarios }}
+      DEVICE: ${{ inputs.device }}
+    steps:
+      - name: Check inputs and secret
+        env:
+          K: ${{ secrets.RC_DEPLOY_KEY }}
+        run: |
+          echo "::add-mask::com.peakapps.ropecrew"
+          [ -n "$K" ] || { echo "RC_DEPLOY_KEY missing"; exit 1; }
+          [[ "$SCENARIOS" =~ ^[a-z0-9_:,]+$ ]] || { echo "scenarios: letters, digits, _ : and commas only"; exit 1; }
+          echo "scenarios: $SCENARIOS"
+
+      - name: Harness checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { path: harness, persist-credentials: false }
+
+      - name: Export checkout (private, read-only deploy key, LFS)
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: dorukctnn-rgb/ropecrew-builds
+          ref: ios-sim
+          ssh-key: ${{ secrets.RC_DEPLOY_KEY }}
+          lfs: true
+          path: app
+          persist-credentials: false
+
+      - name: Xcode
+        run: |
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1); [ -n "$X" ] && sudo xcode-select -s "$X"
+          xcodebuild -version | sed -n 1p
+          grep -q "SDKROOT = iphonesimulator" app/Unity-iPhone.xcodeproj/project.pbxproj || { echo "the export is not a simulator export (Tools/ios-push.sh --sim)"; exit 1; }
+          echo "export present ($(du -sh app | cut -f1)), $(git -C app log -1 --format=%s | sed 's/[^A-Za-z0-9 :.-]//g')"
+
+      - name: Build (Release, iphonesimulator arm64, no signing)
+        working-directory: app
+        run: |
+          set +e
+          xcodebuild -project Unity-iPhone.xcodeproj -scheme Unity-iPhone -configuration Release -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dd" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO ONLY_ACTIVE_ARCH=YES ARCHS=arm64 build > "$RUNNER_TEMP/xcodebuild.log" 2>&1
+          rc=$?
+          set -e
+          grep -E ": error:|BUILD (SUCCEEDED|FAILED)" "$RUNNER_TEMP/xcodebuild.log" | sed -E 's/[A-Za-z0-9+\/=_-]{40,}/[x]/g' | cut -c1-220 | head -40 || true
+          [ "$rc" -eq 0 ] || exit 1
+          APP=$(ls -d "$RUNNER_TEMP"/dd/Build/Products/Release-iphonesimulator/*.app | head -1)
+          [ -d "$APP" ] || { echo "no .app produced"; exit 1; }
+          BID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
+          echo "::add-mask::$BID"
+          { echo "APP_PATH=$APP"; echo "BUNDLE_ID=$BID"; } >> "$GITHUB_ENV"
+          echo "app $(du -sm "$APP" | cut -f1) MB (stays on this runner)"
+
+      - name: Simulator
+        run: |
+          RT=$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; r=[x for x in json.load(sys.stdin)["runtimes"] if x.get("isAvailable") and x.get("platform","iOS")=="iOS" and "iOS" in x["name"]]; r.sort(key=lambda x:[int(p) for p in x["version"].split(".")]); print(r[-1]["identifier"] if r else "")')
+          [ -n "$RT" ] || { echo "no iOS runtime"; exit 1; }
+          case "$DEVICE" in iphone15) WANT="iPhone 15";; *) WANT="iPhone 16";; esac
+          TYPE=$(xcrun simctl list devicetypes -j | WANT="$WANT" python3 -c 'import json,os,re,sys; t=json.load(sys.stdin)["devicetypes"]; w=[x for x in t if x["name"]==os.environ["WANT"]] or sorted([x for x in t if re.fullmatch(r"iPhone 1[5-7]( Pro)?", x["name"])], key=lambda x:x["name"]); print(w[0]["identifier"] if w else "")')
+          [ -n "$TYPE" ] || { echo "no iPhone 15/16 device type"; exit 1; }
+          UDID=$(xcrun simctl create kpsim "$TYPE" "$RT")
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b > /dev/null
+          xcrun simctl status_bar "$UDID" override --time 9:41 --batteryState charged --batteryLevel 100 > /dev/null 2>&1 || true
+          xcrun simctl install "$UDID" "$APP_PATH"
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          echo "simulator: ${TYPE##*.} on ${RT##*.}"
+
+      - name: Play the scenarios (video + event log)
+        run: |
+          OUT="$GITHUB_WORKSPACE/evidence"; mkdir -p "$OUT"
+          IFS=',' read -ra LIST <<< "$SCENARIOS"
+          for S in "${LIST[@]}"; do
+            NAME=${S%%:*}; FILE=$(echo "$S" | tr ':' '-')
+            DATA=$(xcrun simctl get_app_container "$UDID" "$BUNDLE_ID" data)
+            rm -f "$DATA/Documents/kpsim/$NAME.log"
+            xcrun simctl io "$UDID" recordVideo --codec=h264 --force "$OUT/sim-$FILE.mp4" > "$RUNNER_TEMP/rec-$FILE.txt" 2>&1 &
+            REC=$!
+            sleep 3
+            T0=$(date +%s)
+            SIMCTL_CHILD_KP_AUTOPLAY="$S" xcrun simctl launch --terminate-running-process "$UDID" "$BUNDLE_ID" -kpautoplay "$S" > /dev/null 2>&1 || echo "$S: launch failed"
+            # until the game writes DONE (or 6 min: a hang or a crash is a failure the verdict reports)
+            while [ $(( $(date +%s) - T0 )) -lt 360 ]; do
+              grep -q "^KPSIM DONE" "$DATA/Documents/kpsim/$NAME.log" 2>/dev/null && break
+              # the app died (no process left 30 s after the launch): stop waiting, the verdict reports the missing DONE
+              if [ $(( $(date +%s) - T0 )) -gt 30 ] && ! xcrun simctl spawn "$UDID" launchctl list 2>/dev/null | grep -q "UIKitApplication:$BUNDLE_ID"; then echo "$S: the app is no longer running"; break; fi
+              sleep 5
+            done
+            sleep 2
+            kill -INT "$REC" 2>/dev/null; wait "$REC" 2>/dev/null || true
+            xcrun simctl terminate "$UDID" "$BUNDLE_ID" > /dev/null 2>&1 || true
+            grep "^KPSIM" "$DATA/Documents/kpsim/$NAME.log" > "$OUT/sim-$FILE.log" 2>/dev/null || echo "KPSIM NOTE no log written" > "$OUT/sim-$FILE.log"
+            echo "$S: $(( $(date +%s) - T0 )) s, $(grep -c 'ev=' "$OUT/sim-$FILE.log") events, video $(du -m "$OUT/sim-$FILE.mp4" 2>/dev/null | cut -f1) MB, $(grep '^KPSIM DONE' "$OUT/sim-$FILE.log" || echo 'NO DONE LINE')"
+          done
+          # the crash reports of the game (if any) only as a count: their content stays on the runner
+          echo "crash reports: $(ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -ci unity || true)"
+
+      - name: Verdict (event counts)
+        id: verdict
+        run: |
+          set +e
+          python3 harness/scripts/kpsim-verdict.py "$GITHUB_WORKSPACE/evidence" "$SCENARIOS" > "$GITHUB_WORKSPACE/evidence/summary.txt"
+          rc=$?
+          cat "$GITHUB_WORKSPACE/evidence/summary.txt"
+          cat "$GITHUB_WORKSPACE/evidence/summary.txt" >> "$GITHUB_STEP_SUMMARY"
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+
+      - name: Upload videos and logs (only these)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kpsim-${{ github.run_number }}
+          path: |
+            evidence/*.mp4
+            evidence/*.log
+            evidence/summary.txt
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Result
+        if: always()
+        env:
+          RC: ${{ steps.verdict.outputs.rc }}
+        run: |
+          [ "$RC" = "0" ] && { echo "all scenarios passed"; exit 0; }
+          echo "scenario checks failed (see summary.txt in the artifact)"; exit 1
+
+      - name: Clean up
+        if: always()
+        run: |
+          xcrun simctl shutdown all > /dev/null 2>&1 || true
+          xcrun simctl delete kpsim > /dev/null 2>&1 || true
+          rm -rf "$RUNNER_TEMP/dd" "$RUNNER_TEMP"/*.log app evidence
+          echo "cleaned"
