@@ -77,6 +77,14 @@ def check(name, path):
         for c in cases:
             if c.get("pass") != "True":
                 fails.append("fall case %s: fell=%s respawns=%s cries=%s whooshes=%s" % (c.get("case"), c.get("fell"), c.get("respawns"), c.get("cries"), c.get("whooshes")))
+    # TF 116: a fall shown once (the lens holds at the edge), never a fly-over replay; elim: back on HOME, no show by itself
+    for k, e in evs:
+        if k == "fall_case_end" and (int(e.get("replays", "0")) > 1 or int(e.get("intros", "0")) > 0):
+            fails.append("fall case %s replayed: lens holds %s, fly-overs %s" % (e.get("case"), e.get("replays"), e.get("intros")))
+    if base == "elim" and go:
+        home = [e for k, e in evs if k == "home"]
+        if not home or home[-1].get("at_home") != "True" or home[-1].get("new_show") != "False":
+            fails.append("eliminated: not back on HOME or a new show started (%s)" % (home[-1] if home else "no home event"))
     stats = {"falls": falls, "respawns": respawns, "qualified": qual, "target": target, "local_finish": local_fin, "stalls": stalls,
              "frame_med": summ.get("frame_med", "-"), "frame_p95": summ.get("frame_p95", "-"), "pops": summ.get("cull_visible_pops", "-"),
              "flicker": summ.get("cull_flicker", "-"), "gfx": next((kv(l).get("gfx", "-") for l in lines if l.startswith("KPSIM START")), "-")}

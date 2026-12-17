@@ -12,7 +12,7 @@ name: unity-ios-sim
 on:
   workflow_dispatch:
     inputs:
-      scenarios: { description: "Comma list: course1, spin, fall, finish (name:course_id plays another course)", required: true, default: "course1,spin,fall,finish" }
+      scenarios: { description: "Comma list: course1, spin, fall, finish, elim (name:course_id plays another course)", required: true, default: "course1,spin,fall,finish,elim" }
       device: { description: "Simulator iPhone", required: true, default: iphone16, type: choice, options: [iphone16, iphone15] }
       runner: { description: "macOS image", required: true, default: macos-26, type: choice, options: [macos-26, macos-15] }
 
