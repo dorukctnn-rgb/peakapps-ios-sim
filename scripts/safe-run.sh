@@ -9,8 +9,8 @@ if "$@" > "$log" 2>&1; then
 fi
 rc=$?
 echo "FAILED ($rc): $1 $2 - filtered error lines:"
-grep -iE "error|failed|ERR!|exception|\[!\]" "$log" \
+grep -iE "error|failed|ERR!|exception|\[!\]|undefined symbol|referenced from|duplicate symbol|ld: |for architecture|symbol\(s\) not found|^ +\"?_" "$log" \
   | grep -viE "BEGIN|PRIVATE|password|passphrase|token|secret|\.p8|\.p12|\.jks|keystore|mobileprovision|certificate|Authorization|apiKey|https?://[^ ]*\?" \
   | sed -E 's/[A-Za-z0-9+\/=_-]{32,}/[redacted]/g' \
-  | cut -c1-200 | head -40
+  | cut -c1-200 | head -80
 exit "$rc"
