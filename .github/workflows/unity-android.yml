@@ -1,0 +1,134 @@
+# Puffball Panic (Unity) Android App Bundle on a FREE Windows runner of the PUBLIC repo peakapps-ios-sim (18 Dec: the private
+# builds repo's own Actions are blocked by the account's billing; this is the same build as its android-aab.yml).
+# Why Windows: the Gradle export made on Doruk's PC carries Unity's IL2CPP toolchain for win-x64 only.
+# Same safety rules as unity-ios.yml: workflow_dispatch only, owner only, secrets only in environment store-release (main only),
+# every heavy command logs to $RUNNER_TEMP through scripts/safe-run.sh, no cache, cleanup at the end.
+# No signing key ever comes here: the UNSIGNED bundle leaves the runner only ENCRYPTED (AES-256, key AAB_ENC_KEY, kept in the
+# private store-deploy secrets folder too) as a 1-day artifact; Tools/sign-aab.sh in the Unity project decrypts it and signs it
+# with the Play upload key on Doruk's PC.
+# Input: the Gradle export on branch android of the private builds repo (Tools/android-push.sh), read with the read-only deploy key.
+# Secrets (environment store-release): RC_DEPLOY_KEY, AAB_ENC_KEY.
+# Start: gh workflow run unity-android.yml -R dorukctnn-rgb/peakapps-ios-sim -f ref=android
+name: unity-android
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref: { description: "Branch of the builds repo (android | android-release)", required: true, default: android, type: choice, options: [android, android-release] }
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unity-android
+  cancel-in-progress: false
+
+jobs:
+  aab:
+    if: github.actor == github.repository_owner
+    runs-on: windows-latest
+    environment: store-release
+    timeout-minutes: 120
+    defaults: { run: { shell: bash } }
+    env:
+      NDK_VERSION: "27.2.12479018"
+    steps:
+      - name: Check secrets
+        env:
+          K: ${{ secrets.RC_DEPLOY_KEY }}
+          E: ${{ secrets.AAB_ENC_KEY }}
+        run: |
+          [ -n "$K" ] || { echo "RC_DEPLOY_KEY missing"; exit 1; }
+          [ ${#E} -ge 32 ] || { echo "AAB_ENC_KEY missing"; exit 1; }
+          echo "::add-mask::com.peakapps.ropecrew"
+          echo "secrets present"
+
+      - name: Harness checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { path: harness, persist-credentials: false }
+
+      - name: Export checkout (private, read-only deploy key)
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: dorukctnn-rgb/ropecrew-builds
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.RC_DEPLOY_KEY }}
+          lfs: true
+          path: app
+          persist-credentials: false
+
+      - name: Release guard (android-release must carry no beta features)
+        if: inputs.ref == 'android-release'
+        working-directory: app
+        run: bash ../harness/scripts/safe-run.sh "$RUNNER_TEMP/guard.log" python -I rc-release-check.py --release .
+
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Toolchain for the exported project (SDK 36, build tools, CMake 3.22.1, NDK r27c, JDK 17)
+        shell: pwsh
+        working-directory: app
+        run: |
+          $ErrorActionPreference = "Stop"
+          $sdkRoot = $env:ANDROID_SDK_ROOT; if (-not $sdkRoot) { $sdkRoot = $env:ANDROID_HOME }
+          $sdk = [IO.Path]::GetFullPath($sdkRoot)
+          $sm = [IO.Path]::Combine($sdk, "cmdline-tools", "latest", "bin", "sdkmanager.bat")
+          1..40 | ForEach-Object { "y" } | & $sm --licenses | Out-Null
+          & $sm --install "platforms;android-36" "build-tools;36.0.0" "cmake;3.22.1" "ndk;$env:NDK_VERSION" *> "$env:RUNNER_TEMP/sdk.log"
+          if ($LASTEXITCODE -ne 0) { throw "sdkmanager failed: $LASTEXITCODE" }
+          $ndk = [IO.Path]::Combine($sdk, "ndk", $env:NDK_VERSION)
+          if (-not (Test-Path "$ndk/source.properties")) { throw "NDK $env:NDK_VERSION did not install" }
+          $s = $sdk.Replace("\", "/"); $n = $ndk.Replace("\", "/"); $j = $env:JAVA_HOME.Replace("\", "/")
+          Set-Content -Path local.properties -Value "sdk.dir=$s" -Encoding ascii
+          $gp = Get-Content gradle.properties | Where-Object { $_ -notmatch '^unity\.(androidSdkPath|androidNdkPath|jdkPath)=' }
+          $gp += "unity.androidSdkPath=$s"; $gp += "unity.androidNdkPath=$n"; $gp += "unity.jdkPath=$j"
+          Set-Content -Path gradle.properties -Value $gp -Encoding ascii
+          # the NDK location Unity wrote on the developer PC must resolve to the runner's NDK
+          foreach ($f in "launcher/build.gradle", "unityLibrary/build.gradle") {
+            $m = [regex]::Match((Get-Content $f -Raw), 'ndkPath\s+"([^"]+)"')
+            if (-not $m.Success) { continue }
+            $want = [IO.Path]::GetFullPath($m.Groups[1].Value)
+            if (Test-Path "$want/source.properties") { continue }
+            New-Item -ItemType Directory -Force -Path ([IO.Path]::GetDirectoryName($want)) | Out-Null
+            if (Test-Path $want) { Remove-Item $want -Recurse -Force }
+            New-Item -ItemType Junction -Path $want -Target $ndk | Out-Null
+          }
+          $il = "unityLibrary/src/main/Il2CppOutputProject"
+          if (-not (Test-Path "$il/IL2CPP/build/deploy/il2cpp.exe")) { throw "il2cpp.exe is not in the export" }
+          Write-Host "toolchain ready"
+
+      - name: Build the AAB (IL2CPP C++ compile + bundle, unsigned)
+        working-directory: app
+        run: |
+          bash ../harness/scripts/safe-run.sh "$RUNNER_TEMP/gradle.log" cmd //c "gradlew.bat --no-daemon --console=plain :launcher:bundleRelease"
+          tail -n 3 "$RUNNER_TEMP/gradle.log" | grep -E "BUILD (SUCCESSFUL|FAILED)" || true
+
+      - name: Check the bundle and encrypt it
+        working-directory: app
+        env:
+          E: ${{ secrets.AAB_ENC_KEY }}
+        run: |
+          aab=$(ls launcher/build/outputs/bundle/release/*.aab | head -1)
+          python -I -c "import zipfile,sys; n=zipfile.ZipFile(sys.argv[1]).namelist(); assert 'base/lib/arm64-v8a/libil2cpp.so' in n, 'no arm64 libil2cpp'; print('arm64 ok, entries', len(n))" "$aab"
+          echo "bundle $(du -m "$aab" | cut -f1) MB"
+          mkdir -p "$RUNNER_TEMP/enc"
+          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:E -in "$aab" -out "$RUNNER_TEMP/enc/bundle.aab.enc"
+          m=launcher/build/outputs/mapping/release/mapping.txt
+          if [ -f "$m" ]; then openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:E -in "$m" -out "$RUNNER_TEMP/enc/mapping.txt.enc"; fi
+          if [ -d unityLibrary/symbols ]; then (cd unityLibrary && python -I -c "import shutil; shutil.make_archive('symbols','zip','symbols')") && openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:E -in unityLibrary/symbols.zip -out "$RUNNER_TEMP/enc/symbols.zip.enc"; fi
+          ls -la "$RUNNER_TEMP/enc" | awk 'NR>1{print $5, $9}'
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: aab-encrypted
+          path: ${{ runner.temp }}/enc/
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Clean up
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/enc" "$RUNNER_TEMP"/*.log app
+          echo "cleaned"
