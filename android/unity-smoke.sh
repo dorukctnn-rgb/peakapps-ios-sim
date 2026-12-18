@@ -9,8 +9,10 @@ alive() { adb shell pidof "$PKG" 2>/dev/null | tr -d '\r'; }
 # The software GPU of the emulator can raise "isn't responding" dialogs (GPU fence stalls); press Wait and log it.
 # Wait button on this 1080x2400 profile (from a run-2 screenshot): 320,1364.
 dismiss() {
-  if adb shell dumpsys window windows 2>/dev/null | grep -q "Application Not Responding"; then
-    echo "$(date -u +%T) ANR dialog -> Wait" >> "$OUT/dialogs.txt"
+  local w
+  w=$(adb shell dumpsys window windows 2>/dev/null | grep -o "Application Not Responding: [A-Za-z0-9_.]*" | head -1)
+  if [ -n "$w" ]; then
+    echo "$(date -u +%T) $w -> Wait" >> "$OUT/dialogs.txt"
     adb shell input tap 320 1364; sleep 2
   fi
 }
@@ -25,6 +27,11 @@ cat "$OUT/device.txt"
 adb root >/dev/null 2>&1; sleep 3; adb wait-for-device
 adb shell settings put global anr_show_background 1 >/dev/null 2>&1
 adb shell settings put secure immersive_mode_confirmations confirmed >/dev/null 2>&1
+# The starved emulator raises "Pixel Launcher isn't responding" over the game; the launcher and the Google app are
+# not needed for the test (the game is started by package name).
+for p in com.google.android.apps.nexuslauncher com.google.android.googlequicksearchbox; do
+  adb shell pm disable-user --user 0 "$p" >/dev/null 2>&1 && echo "disabled $p" >> "$OUT/device.txt"
+done
 adb logcat -b all -c
 adb logcat -b main,system,crash,events -v threadtime > "$OUT/logcat-full.txt" 2>&1 &
 LPID=$!
