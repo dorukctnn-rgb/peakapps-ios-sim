@@ -13,4 +13,8 @@ grep -iE "error|failed|ERR!|exception|\[!\]|undefined symbol|referenced from|dup
   | grep -viE "BEGIN|PRIVATE|password|passphrase|token|secret|\.p8|\.p12|\.jks|keystore|mobileprovision|certificate|Authorization|apiKey|https?://[^ ]*\?" \
   | sed -E 's/[A-Za-z0-9+\/=_-]{32,}/[redacted]/g' \
   | cut -c1-200 | head -80
+echo "--- linker symbols (names only, no redaction) ---"
+grep -iE -B1 -A3 "referenced from|Undefined symbols" "$log" \
+  | grep -viE "BEGIN|PRIVATE|password|passphrase|token|secret|\.p8|\.p12|\.jks|keystore|mobileprovision|certificate|Authorization|apiKey|https?://" \
+  | cut -c1-400 | head -30
 exit "$rc"
