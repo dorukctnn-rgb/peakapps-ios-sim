@@ -14,28 +14,40 @@ mark() { echo "$(date -u +%T) $*" >> "$OUT/timeline.txt"; adb shell log -t SMOKE
   echo "wm size: $(adb shell wm size | tr -d '\r')"; } > "$OUT/device.txt"
 cat "$OUT/device.txt"
 
-adb logcat -c
-adb logcat -v threadtime > "$OUT/logcat-full.txt" 2>&1 &
+adb root >/dev/null 2>&1; sleep 3; adb wait-for-device
+adb shell settings put global anr_show_background 1 >/dev/null 2>&1
+adb logcat -b all -c
+adb logcat -b main,system,crash,events -v threadtime > "$OUT/logcat-full.txt" 2>&1 &
 LPID=$!
 
 mark install
 adb install -r -g "$APK" > "$OUT/install.txt" 2>&1
 echo "install: $(tail -1 "$OUT/install.txt" | tr -d '\r')"
-mark launch
-adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 > /dev/null 2>&1
 T0=$(date +%s)
 : > "$OUT/alive.txt"
 check() { local p; p=$(alive); echo "$(( $(date +%s) - T0 ))s pid=${p:-NONE}" >> "$OUT/alive.txt"; }
-
-sleep 15; check; shot 01-boot
-sleep 25; check; shot 02-loading
-REST=$(( WAIT_SECS - 40 )); [ "$REST" -gt 0 ] && sleep "$REST"
+# A cold first start under ARM translation + software GPU can exceed the 5 s input ANR limit; relaunch up to 3 times
+# and record every attempt (attempt 1 result is the honest cold-start signal).
+: > "$OUT/launches.txt"
+for a in 1 2 3; do
+  mark "launch $a"
+  adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 > /dev/null 2>&1
+  T0=$(date +%s)
+  sleep 15; check; shot "01-boot-a$a"
+  sleep 20; check
+  if [ -n "$(alive)" ]; then echo "attempt $a: alive after 35 s" >> "$OUT/launches.txt"; break; fi
+  echo "attempt $a: process gone within 35 s" >> "$OUT/launches.txt"
+done
+cat "$OUT/launches.txt"
+shot 02-loading
+REST=$(( WAIT_SECS - 35 )); [ "$REST" -gt 0 ] && sleep "$REST"
 check; shot 03-menu
 adb shell dumpsys activity activities 2>/dev/null | grep -E "mResumedActivity|topResumedActivity" | head -2 > "$OUT/top-activity.txt"
 
 mark "tap PLAY $TAP_X $TAP_Y"
 adb shell input tap "$TAP_X" "$TAP_Y"
-sleep 6; shot 04-after-tap
+sleep 3; adb shell input tap "$TAP_X" "$TAP_Y"
+sleep 5; shot 04-after-tap
 check
 # drive a little: left-thumb drag forward a few times (joystick), the round runs either way
 END=$(( $(date +%s) + ROUND_SECS ))
@@ -55,9 +67,14 @@ echo "alive at end: ${P:+yes (pid $P)}${P:-NO}" | tee "$OUT/verdict.txt"
 mark end
 adb shell dumpsys dropbox 2>/dev/null | grep -E "data_app_(crash|anr|native_crash)|SYSTEM_TOMBSTONE" > "$OUT/dropbox.txt"
 adb shell dumpsys meminfo "$PKG" 2>/dev/null | grep -E "TOTAL( PSS)?:|TOTAL " | head -2 > "$OUT/meminfo.txt"
+adb shell 'ls -1 /data/anr' > "$OUT/anr-list.txt" 2>&1
+for f in $(adb shell 'grep -l ropecrew /data/anr/* 2>/dev/null' | tr -d '\r'); do
+  adb shell "sed -n '1,400p' $f" > "$OUT/anr-trace-$(basename "$f").txt" 2>&1
+done
 kill "$LPID" 2>/dev/null; sleep 1
 
 L="$OUT/logcat-full.txt"
+grep -E "am_anr|am_crash|am_finish_activity|am_destroy_activity|am_proc_died|am_kill|wm_finish_activity|wm_destroy_activity" "$L" | grep -iE "ropecrew|$PKG" > "$OUT/events-app.txt"
 grep -E " F |FATAL|AndroidRuntime|ANR in|Application Not Responding|signal [0-9]+ \(SIG|tombstone|libc +: Fatal|DEBUG +: " "$L" > "$OUT/crash.txt"
 grep -E " Unity +: " "$L" > "$OUT/unity.txt"
 grep -iE "exception|error" "$OUT/unity.txt" > "$OUT/unity-errors.txt"
