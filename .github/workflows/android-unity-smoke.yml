@@ -1,0 +1,145 @@
+# Free Android emulator smoke test for an arm64-only Unity AAB (IL2CPP ARM64).
+# GitHub's free Apple-silicon macOS runners have no nested virtualisation (no HVF), so an arm64-v8a system image
+# cannot boot there. This job uses the standard Linux runner with KVM and an x86_64 Google APIs image (API 30+):
+# those images ship Google's ARM native bridge (libndk_translation), which runs arm64-v8a apps unchanged.
+#
+# THIS REPO IS PUBLIC. Rules:
+# - Only workflow_dispatch, only the repo owner.
+# - The AAB arrives as an asset of a DRAFT release of this repo (drafts are visible only to users with push access);
+#   the job downloads it and deletes the asset at once. No keystore, no secret: the universal APK is signed with a
+#   throwaway debug key made on the runner (emulator only, never for Play).
+# - Evidence (screenshots, filtered logcat, summary) goes to a 1-day artifact. The APK/AAB never leave the runner.
+name: android-unity-smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      asset_id:
+        description: "Draft-release asset id of the AAB"
+        required: true
+      tap_x:
+        description: "PLAY button x (px, 1080x2400 screen)"
+        required: true
+        default: "746"
+      tap_y:
+        description: "PLAY button y (px)"
+        required: true
+        default: "2274"
+      wait_secs:
+        description: "Seconds after launch before tapping PLAY"
+        required: true
+        default: "90"
+      round_secs:
+        description: "Seconds to let the round run"
+        required: true
+        default: "60"
+      api:
+        description: "Emulator API level (x86_64 google_apis, 30+)"
+        required: true
+        default: "34"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-unity-smoke
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    if: github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      ASSET_ID: ${{ inputs.asset_id }}
+      TAP_X: ${{ inputs.tap_x }}
+      TAP_Y: ${{ inputs.tap_y }}
+      WAIT_SECS: ${{ inputs.wait_secs }}
+      ROUND_SECS: ${{ inputs.round_secs }}
+    steps:
+      - name: Check inputs
+        run: |
+          for v in "$ASSET_ID" "$TAP_X" "$TAP_Y" "$WAIT_SECS" "$ROUND_SECS"; do [[ "$v" =~ ^[0-9]{1,12}$ ]] || { echo "inputs must be numbers"; exit 1; }; done
+          echo "inputs ok"
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/local/lib/node_modules/@angular
+          df -h / | tail -1 | awk '{print "free " $4}'
+
+      - name: Harness checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          path: harness
+          persist-credentials: false
+
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Fetch AAB, delete the asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/apk"
+          curl -sfL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/assets/${ASSET_ID}" -o "$RUNNER_TEMP/apk/app.aab" || { echo "download failed"; exit 1; }
+          echo "aab $(du -m "$RUNNER_TEMP/apk/app.aab" | cut -f1) MB"
+          curl -sf -X DELETE -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/assets/${ASSET_ID}" \
+            && echo "asset deleted" || echo "asset delete failed (owner deletes the draft release)"
+
+      - name: Universal APK (bundletool, throwaway debug key)
+        run: |
+          cd "$RUNNER_TEMP/apk"
+          curl -sfL -o bundletool.jar https://github.com/google/bundletool/releases/download/1.18.1/bundletool-all-1.18.1.jar
+          keytool -genkeypair -keystore dbg.jks -storepass android -keypass android -alias dbg -keyalg RSA -keysize 2048 \
+            -validity 2 -dname "CN=Emulator Debug" > /dev/null 2>&1
+          java -jar bundletool.jar build-apks --bundle=app.aab --output=app.apks --mode=universal \
+            --ks=dbg.jks --ks-pass=pass:android --ks-key-alias=dbg --key-pass=pass:android > bt.log 2>&1 || { tail -5 bt.log; exit 1; }
+          unzip -q -o app.apks universal.apk && mv universal.apk app.apk
+          rm -f app.aab app.apks dbg.jks
+          echo "apk $(du -m app.apk | cut -f1) MB"
+          unzip -l app.apk | awk '{print $4}' | grep -oE '^lib/[^/]+/' | sort -u | tr '\n' ' '; echo
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -la /dev/kvm | awk '{print "kvm " $1}'
+
+      - name: Smoke on emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: ${{ inputs.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 4
+          ram-size: 6144M
+          disk-size: 6144M
+          emulator-boot-timeout: 900
+          disable-animations: true
+          emulator-options: -no-window -gpu swangle_indirect -noaudio -no-boot-anim -no-snapshot-save
+          script: bash harness/android/unity-smoke.sh "$RUNNER_TEMP/apk/app.apk" "$GITHUB_WORKSPACE/evidence"
+
+      - name: Evidence (1-day artifact)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-smoke-evidence
+          path: |
+            evidence/**/*.png
+            evidence/**/*.txt
+          retention-days: 1
+          if-no-files-found: warn
+
+      - name: Clean up
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/apk" "$GITHUB_WORKSPACE/evidence"
+          echo "cleaned"

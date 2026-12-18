@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Unity smoke: install, launch, wait, screenshot, tap PLAY, let the round run, collect filtered logcat.
+# Prints only short summary lines (public log); full logcat stays in the 1-day evidence artifact.
+APK="$1"; OUT="$2"
+mkdir -p "$OUT"
+PKG=com.peakapps.ropecrew
+shot() { adb exec-out screencap -p > "$OUT/$1.png" 2>/dev/null; echo "shot $1 ($(stat -c %s "$OUT/$1.png" 2>/dev/null) bytes)"; }
+alive() { adb shell pidof "$PKG" 2>/dev/null | tr -d '\r'; }
+mark() { echo "$(date -u +%T) $*" >> "$OUT/timeline.txt"; adb shell log -t SMOKE "$*" >/dev/null 2>&1; }
+
+{ echo "abilist: $(adb shell getprop ro.product.cpu.abilist | tr -d '\r')"
+  echo "native.bridge: $(adb shell getprop ro.dalvik.vm.native.bridge | tr -d '\r')"
+  echo "sdk: $(adb shell getprop ro.build.version.sdk | tr -d '\r')"
+  echo "wm size: $(adb shell wm size | tr -d '\r')"; } > "$OUT/device.txt"
+cat "$OUT/device.txt"
+
+adb logcat -c
+adb logcat -v threadtime > "$OUT/logcat-full.txt" 2>&1 &
+LPID=$!
+
+mark install
+adb install -r -g "$APK" > "$OUT/install.txt" 2>&1
+echo "install: $(tail -1 "$OUT/install.txt" | tr -d '\r')"
+mark launch
+adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 > /dev/null 2>&1
+T0=$(date +%s)
+: > "$OUT/alive.txt"
+check() { local p; p=$(alive); echo "$(( $(date +%s) - T0 ))s pid=${p:-NONE}" >> "$OUT/alive.txt"; }
+
+sleep 15; check; shot 01-boot
+sleep 25; check; shot 02-loading
+REST=$(( WAIT_SECS - 40 )); [ "$REST" -gt 0 ] && sleep "$REST"
+check; shot 03-menu
+adb shell dumpsys activity activities 2>/dev/null | grep -E "mResumedActivity|topResumedActivity" | head -2 > "$OUT/top-activity.txt"
+
+mark "tap PLAY $TAP_X $TAP_Y"
+adb shell input tap "$TAP_X" "$TAP_Y"
+sleep 6; shot 04-after-tap
+check
+# drive a little: left-thumb drag forward a few times (joystick), the round runs either way
+END=$(( $(date +%s) + ROUND_SECS ))
+i=0
+while [ "$(date +%s)" -lt "$END" ]; do
+  i=$((i+1))
+  adb shell input swipe 270 1950 270 1650 4000 >/dev/null 2>&1
+  sleep 6
+  check
+  [ "$i" = 2 ] && shot 05-round-20s
+  [ "$i" = 5 ] && shot 06-round-50s
+done
+shot 07-round-end
+sleep 5; check
+P=$(alive)
+echo "alive at end: ${P:+yes (pid $P)}${P:-NO}" | tee "$OUT/verdict.txt"
+mark end
+adb shell dumpsys dropbox 2>/dev/null | grep -E "data_app_(crash|anr|native_crash)|SYSTEM_TOMBSTONE" > "$OUT/dropbox.txt"
+adb shell dumpsys meminfo "$PKG" 2>/dev/null | grep -E "TOTAL( PSS)?:|TOTAL " | head -2 > "$OUT/meminfo.txt"
+kill "$LPID" 2>/dev/null; sleep 1
+
+L="$OUT/logcat-full.txt"
+grep -E " F |FATAL|AndroidRuntime|ANR in|Application Not Responding|signal [0-9]+ \(SIG|tombstone|libc +: Fatal|DEBUG +: " "$L" > "$OUT/crash.txt"
+grep -E " Unity +: " "$L" > "$OUT/unity.txt"
+grep -iE "exception|error" "$OUT/unity.txt" > "$OUT/unity-errors.txt"
+grep -E " E Unity|E CRASH|E libEGL|E Adreno|E emuglGLESv2|E IL2CPP|NullReference|MissingReference|IndexOutOfRange" "$L" | grep -v "SMOKE" > "$OUT/errors-e.txt"
+grep -iE "fps|frame ?time|Skipped [0-9]+ frames|KPPERF" "$L" | grep -iE "unity|$PKG|Choreographer|KP" > "$OUT/fps.txt"
+grep -E "Unity +: KP" "$L" > "$OUT/kp-lines.txt"
+grep -iE "ndk_translation|native bridge|houdini" "$L" | head -20 > "$OUT/bridge.txt"
+echo "lines: logcat $(wc -l < "$L"), crash/fatal $(wc -l < "$OUT/crash.txt"), unity $(wc -l < "$OUT/unity.txt"), unity err/exc $(wc -l < "$OUT/unity-errors.txt"), E-level app $(wc -l < "$OUT/errors-e.txt"), fps $(wc -l < "$OUT/fps.txt"), dropbox $(wc -l < "$OUT/dropbox.txt")"
+cat "$OUT/alive.txt" | tr '\n' ';'; echo
+exit 0
