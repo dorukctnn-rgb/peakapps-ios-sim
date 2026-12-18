@@ -77,6 +77,7 @@ while [ "$(date +%s)" -lt "$END" ]; do
   check
   [ "$i" = 2 ] && shot 05-round-20s
   [ "$i" = 5 ] && shot 06-round-50s
+  [ "$i" -gt 5 ] && [ $((i % 6)) = 0 ] && shot "06-round-i$i"
 done
 dismiss; shot 07-round-end
 sleep 5; check
