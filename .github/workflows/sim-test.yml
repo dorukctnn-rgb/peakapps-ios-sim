@@ -45,7 +45,7 @@ on:
         required: true
         default: macos-latest
         type: choice
-        options: [macos-latest, macos-26, macos-15, macos-15-intel]
+        options: [macos-latest, macos-26, macos-26-intel, macos-15, macos-15-intel]
       setup:
         description: "Optional script in the app repo run before the flows (e.g. a temporary local test server), empty = none"
         required: false
@@ -153,7 +153,7 @@ jobs:
           set +e
           xcodebuild -workspace "$WS" -scheme "$SCHEME" -configuration Release -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dd" \
-            CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES ARCHS=arm64 build > "$RUNNER_TEMP/xcodebuild.log" 2>&1
+            CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES ARCHS="$(uname -m)" build > "$RUNNER_TEMP/xcodebuild.log" 2>&1
           rc=$?
           set -e
           # Only the error lines (file:line: error: message), never the source lines xcodebuild prints under them.
