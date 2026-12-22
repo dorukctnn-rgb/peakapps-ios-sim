@@ -185,6 +185,15 @@ jobs:
           [ -f "$EAS_LOCAL_BUILD_ARTIFACTS_DIR/app.ipa" ] || { echo "no ipa produced"; exit 1; }
           echo "ipa $(du -m "$EAS_LOCAL_BUILD_ARTIFACTS_DIR/app.ipa" | cut -f1) MB (stays on this runner)"
 
+      # Optional: the app's own check of the signed archive (no secrets in this step, nothing is sent; only its "SAY:" lines are shown).
+      - name: Archive check
+        if: inputs.mode == 'build' && hashFiles('app/tools/archive-check.sh') != ''
+        working-directory: app
+        run: |
+          RC=0; bash tools/archive-check.sh "$EAS_LOCAL_BUILD_ARTIFACTS_DIR/app.ipa" > "$RUNNER_TEMP/archive.log" 2>&1 || RC=$?
+          grep -E "^SAY: " "$RUNNER_TEMP/archive.log" | cut -c6-200
+          exit $RC
+
       - name: Submit (eas submit --path, App Store Connect key stored on EAS)
         if: inputs.mode == 'submit'
         working-directory: app
