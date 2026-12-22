@@ -1,0 +1,195 @@
+# Free Apple Watch test runner: builds the watch target of a PRIVATE Expo app on a standard macOS runner of this PUBLIC repo, takes
+# pictures of its screens on watch simulators, and (mode "full") builds the iPhone app with the watch app inside and runs both on a
+# paired iPhone + watch. Only pictures and short text results go back, to an evidence branch of the private app repo.
+#
+# Public run logs are world-readable: no app source, no built app, no artifacts. Build output goes to files; the log shows only error
+# lines and counts. Secret needed in THIS repo: APP_REPO_PAT (see sim-test.yml).
+#
+# The app repo brings: a Swift check that needs no simulator (check), and a script that takes the pictures (pictures). The script gets
+# WATCH_APP, WATCH_BUNDLE, PHONE_APP (full), PHONE_BUNDLE (full), MODE and OUT.
+name: watch-test
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_repo:
+        description: "Private app repo (owner/name)"
+        required: true
+        default: owner/private-app
+      ref:
+        description: "Commit of the app repo (full SHA)"
+        required: true
+        default: main
+      scheme:
+        description: "Xcode scheme of the iPhone app"
+        required: true
+        default: App
+      target:
+        description: "Xcode target of the watch app"
+        required: true
+        default: Watch
+      mode:
+        description: "watch = watch target and its pictures only (fast); full = also the iPhone app and the pair"
+        required: true
+        default: watch
+        type: choice
+        options: [watch, full]
+      check:
+        description: "Script in the app repo run on the Mac before building (optional)"
+        required: false
+        default: ""
+      pictures:
+        description: "Script in the app repo that takes the pictures"
+        required: true
+        default: tools/watch/pictures.sh
+      runner:
+        description: "macOS image"
+        required: true
+        default: macos-latest
+        type: choice
+        options: [macos-latest, macos-26, macos-15]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: watch-test-${{ inputs.app_repo }}
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      MODE: ${{ inputs.mode }}
+      CI: "1"
+      EXPO_NO_TELEMETRY: "1"
+    steps:
+      - name: Start
+        env:
+          APP_REPO_PAT: ${{ secrets.APP_REPO_PAT }}
+        run: |
+          # read from the event file, not from env: GitHub prints a step's env before any mask works.
+          for K in app_repo scheme target check pictures; do
+            V=$(jq -r ".inputs.$K // \"\"" "$GITHUB_EVENT_PATH")
+            case "$K" in app_repo) echo "::add-mask::$V"; echo "::add-mask::${V##*/}";; scheme|target) [ -n "$V" ] && echo "::add-mask::$V";; esac
+            echo "IN_$(echo "$K" | tr a-z A-Z)=$V" >> "$GITHUB_ENV"
+          done
+          [ -n "$APP_REPO_PAT" ] || { echo "The APP_REPO_PAT secret is missing in this repo."; exit 1; }
+
+      - name: App checkout (private)
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.app_repo }}
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.APP_REPO_PAT }}
+          path: app
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+
+      - name: Xcode
+        run: |
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$X" ]; then sudo xcode-select -s "$X"; fi
+          xcodebuild -version
+          xcrun simctl list runtimes | grep -iE "iOS|watchOS" || true
+
+      - name: Check without a simulator
+        if: inputs.check != ''
+        working-directory: app
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/evidence"
+          case "$IN_CHECK" in /*|*..*) exit 1;; esac
+          if ! bash "$IN_CHECK" > "$RUNNER_TEMP/check.log" 2>&1; then grep -E "error:|CHECK FAILED|failed" "$RUNNER_TEMP/check.log" | cut -c1-240 | head -40; exit 1; fi
+          tail -1 "$RUNNER_TEMP/check.log" | cut -c1-120 | tee "$GITHUB_WORKSPACE/evidence/check.txt"
+
+      - name: Install packages and prebuild
+        working-directory: app
+        run: |
+          fail() { grep -iE "error|ERR!" "$1" | cut -c1-220 | head -40; exit 1; }
+          npm ci --no-audit --no-fund > "$RUNNER_TEMP/npm.log" 2>&1 || fail "$RUNNER_TEMP/npm.log"
+          npx expo prebuild -p ios --no-install > "$RUNNER_TEMP/prebuild.log" 2>&1 || fail "$RUNNER_TEMP/prebuild.log"
+          echo "prebuild ok"
+
+      - name: Watch runtime
+        run: |
+          if ! xcrun simctl list runtimes | grep -q "watchOS"; then xcodebuild -downloadPlatform watchOS > "$RUNNER_TEMP/rt.log" 2>&1 || { tail -3 "$RUNNER_TEMP/rt.log"; exit 1; }; fi
+          xcrun simctl list runtimes | grep watchOS
+
+      - name: Watch target
+        working-directory: app/ios
+        run: |
+          set +e
+          xcodebuild -project "$(ls -d *.xcodeproj | grep -v Pods | head -1)" -target "$IN_TARGET" -configuration Release -sdk watchsimulator \
+            SYMROOT="$RUNNER_TEMP/w" OBJROOT="$RUNNER_TEMP/wo" ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build > "$RUNNER_TEMP/watch.log" 2>&1
+          rc=$?
+          set -e
+          grep -E "error:|warning: .*[Ww]atch|BUILD (SUCCEEDED|FAILED)" "$RUNNER_TEMP/watch.log" | sed "s#$GITHUB_WORKSPACE##g" | sort -u | cut -c1-240 | head -60 || true
+          [ "$rc" -eq 0 ] || exit 1
+          APP=$(ls -d "$RUNNER_TEMP"/w/Release-watchsimulator/*.app | head -1)
+          echo "WATCH_APP=$APP" >> "$GITHUB_ENV"
+          echo "WATCH_BUNDLE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" >> "$GITHUB_ENV"
+          mkdir -p "$GITHUB_WORKSPACE/evidence"
+          { plutil -p "$APP/Info.plist"; ls "$APP"; du -sh "$APP" | cut -f1; } > "$GITHUB_WORKSPACE/evidence/watch-app.txt"
+
+      - name: iPhone app with the watch app inside
+        if: inputs.mode == 'full'
+        working-directory: app
+        run: |
+          (cd ios && pod install > "$RUNNER_TEMP/pods.log" 2>&1) || { grep -iE "error|\[!\]" "$RUNNER_TEMP/pods.log" | cut -c1-220 | head -20; exit 1; }
+          set +e
+          # no -sdk: it would force the watch app onto the iPhone's SDK
+          xcodebuild -workspace "$(ls -d ios/*.xcworkspace | head -1)" -scheme "$IN_SCHEME" -configuration Release \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dd" \
+            CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES ARCHS=arm64 build > "$RUNNER_TEMP/phone.log" 2>&1
+          rc=$?
+          set -e
+          grep -E "error:|BUILD (SUCCEEDED|FAILED)" "$RUNNER_TEMP/phone.log" | sed "s#$GITHUB_WORKSPACE##g" | sort -u | cut -c1-240 | head -60 || true
+          [ "$rc" -eq 0 ] || exit 1
+          APP=$(ls -d "$RUNNER_TEMP"/dd/Build/Products/Release-iphonesimulator/*.app | head -1)
+          echo "PHONE_APP=$APP" >> "$GITHUB_ENV"
+          echo "PHONE_BUNDLE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" >> "$GITHUB_ENV"
+          IN=$(ls -d "$APP"/Watch/*.app 2>/dev/null | head -1)
+          [ -n "$IN" ] || { echo "the watch app is NOT inside the iPhone app"; exit 1; }
+          for P in "$APP/Info.plist" "$IN/Info.plist"; do for K in CFBundleIdentifier CFBundleShortVersionString CFBundleVersion; do /usr/libexec/PlistBuddy -c "Print :$K" "$P"; done; done > "$GITHUB_WORKSPACE/evidence/versions.txt"
+          echo "WATCH_APP=$IN" >> "$GITHUB_ENV"
+          echo "the watch app is inside the iPhone app"
+
+      - name: Pictures
+        run: |
+          export OUT="$GITHUB_WORKSPACE/evidence"
+          cd app
+          case "$IN_PICTURES" in /*|*..*) exit 1;; esac
+          set +e
+          perl -e 'alarm shift; exec @ARGV' 3000 bash "$IN_PICTURES" > "$RUNNER_TEMP/pictures.log" 2>&1
+          rc=$?
+          grep -E "^SAY:" "$RUNNER_TEMP/pictures.log" | cut -c1-200
+          tail -200 "$RUNNER_TEMP/pictures.log" > "$OUT/pictures-log.txt"
+          exit $rc
+
+      - name: Push evidence to the private repo
+        if: always()
+        env:
+          APP_REPO_PAT: ${{ secrets.APP_REPO_PAT }}
+        run: |
+          OUT="$GITHUB_WORKSPACE/evidence"
+          [ -d "$OUT" ] || { echo "no evidence"; exit 0; }
+          # the ends of the build logs help when something failed; the private repo may have them
+          for L in watch phone prebuild pods; do [ -f "$RUNNER_TEMP/$L.log" ] && grep -E "error|warning: .*atch|BUILD|embed" "$RUNNER_TEMP/$L.log" | tail -80 > "$OUT/log-$L.txt"; done
+          BR="evidence/watch/$(date -u +%Y-%m-%d-%H%M)"
+          B64=$(printf 'x-access-token:%s' "$APP_REPO_PAT" | base64 | tr -d '\n')
+          echo "::add-mask::$B64"
+          SHA=$(git -C app rev-parse --short HEAD 2>/dev/null || echo unknown)
+          cd "$OUT"
+          rm -rf .git
+          git init -q -b "$BR"
+          git add -A
+          git -c user.name="sim-runner" -c user.email="sim-runner@users.noreply.github.com" commit -q -m "Watch evidence: run ${GITHUB_RUN_ID}, app ${SHA}"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $B64" push -q "https://github.com/${IN_APP_REPO}.git" "HEAD:refs/heads/${BR}" >/dev/null 2>&1 \
+            && echo "evidence pushed: ${BR} ($(find . -name '*.png' | wc -l | tr -d ' ') pictures)" || { echo "evidence push FAILED"; exit 1; }
