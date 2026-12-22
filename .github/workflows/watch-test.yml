@@ -47,13 +47,13 @@ on:
         required: true
         default: macos-latest
         type: choice
-        options: [macos-latest, macos-26, macos-15]
+        options: [macos-latest, macos-26, macos-15, macos-15-intel, macos-26-intel]
 
 permissions:
   contents: read
 
 concurrency:
-  group: watch-test-${{ inputs.app_repo }}
+  group: watch-test-${{ inputs.app_repo }}-${{ inputs.mode }}
   cancel-in-progress: false
 
 jobs:
