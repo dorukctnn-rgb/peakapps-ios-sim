@@ -69,8 +69,8 @@ jobs:
         env:
           APP_REPO_PAT: ${{ secrets.APP_REPO_PAT }}
         run: |
-          in() { jq -r ".inputs.$1 // \"\"" "$GITHUB_EVENT_PATH"; }
-          APP_REPO=$(in app_repo); APP_SUB=$(in app_dir); PUB=$(in public_env); SIZES=$(in sizes)
+          inp() { jq -r ".inputs.$1 // \"\"" "$GITHUB_EVENT_PATH"; }
+          APP_REPO=$(inp app_repo); APP_SUB=$(inp app_dir); PUB=$(inp public_env); SIZES=$(inp sizes)
           echo "::add-mask::$APP_REPO"
           echo "::add-mask::${APP_REPO##*/}"
           echo "::add-mask::${APP_REPO%%/*}"
@@ -82,7 +82,7 @@ jobs:
           [[ "${APP_SUB:=.}" =~ ^[A-Za-z0-9_./-]+$ ]] && [[ "$APP_SUB" != *..* ]] && [[ "$APP_SUB" != /* ]] || { echo "app_dir must be a folder inside the repo"; exit 1; }
           [[ "$PUB" =~ ^(EXPO_PUBLIC_[A-Z0-9_]+=[A-Za-z0-9_.-]*( |$))*$ ]] || { echo "public_env must be EXPO_PUBLIC_NAME=value pairs"; exit 1; }
           [[ "$SIZES" =~ ^([0-9]{3,4}x[0-9]{3,4}(,|$))*$ ]] || { echo "sizes must look like 375x667,390x844"; exit 1; }
-          in commands > "$RUNNER_TEMP/commands.json"
+          inp commands > "$RUNNER_TEMP/commands.json"
           jq -e 'type=="array" and length>0 and all(.[]; type=="array" and (.[0]=="pro" or .[0]=="plan" or .[0]=="walk") and all(.[]; type=="string"))' "$RUNNER_TEMP/commands.json" > /dev/null 2>&1 || { echo "commands must be a JSON list of pro/plan/walk lists"; exit 1; }
           printf '%s\n' "$PUB" > "$RUNNER_TEMP/public_env"
           printf '%s\n' "$SIZES" > "$RUNNER_TEMP/sizes"
