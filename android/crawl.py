@@ -601,4 +601,5 @@ def main():
     print(json.dumps(report["stats"]))
 
 
-main()
+if __name__ == "__main__":
+    main()

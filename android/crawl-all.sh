@@ -7,6 +7,12 @@ set -u
 apk="$1"; meta="$2"; out="$3"; minutes="$4"; locales="$5"
 here="$(cd "$(dirname "$0")" && pwd)"
 scheme="$(cat "$meta/scheme.txt" 2>/dev/null || true)"
+# the scripted check first (a new person on a fresh phone), then the free crawl
+if [ -f "$meta/lock-scenario.json" ]; then
+  mkdir -p "$out/lock"
+  SCENARIO="$meta/lock-scenario.json" python3 "$here/scenario.py" --apk "$apk" --out "$out/lock" --minutes 30 --locale "${locales%%,*}" --scheme "$scheme" > "$out/lock/scenario.log" 2>&1
+  echo "scripted check: rc $?, $(tail -n 1 "$out/lock/scenario.log" | grep -oE '^[0-9]+ pass, [0-9]+ fail$' || echo 'no result')"
+fi
 IFS=',' read -ra LOCS <<< "$locales"
 [ "${#LOCS[@]}" -gt 0 ] || LOCS=("")
 for loc in "${LOCS[@]}"; do
