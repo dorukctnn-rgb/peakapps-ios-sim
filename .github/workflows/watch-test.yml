@@ -181,7 +181,7 @@ jobs:
           OUT="$GITHUB_WORKSPACE/evidence"
           [ -d "$OUT" ] || { echo "no evidence"; exit 0; }
           # the ends of the build logs help when something failed; the private repo may have them
-          for L in watch phone prebuild pods; do [ -f "$RUNNER_TEMP/$L.log" ] && grep -E "error|warning: .*atch|BUILD|embed" "$RUNNER_TEMP/$L.log" | tail -80 > "$OUT/log-$L.txt"; done
+          for L in watch phone prebuild pods; do [ -f "$RUNNER_TEMP/$L.log" ] && grep -E "error|warning: .*atch|BUILD|embed" "$RUNNER_TEMP/$L.log" | tail -80 > "$OUT/log-$L.txt" || true; done
           BR="evidence/watch/$(date -u +%Y-%m-%d-%H%M)"
           B64=$(printf 'x-access-token:%s' "$APP_REPO_PAT" | base64 | tr -d '\n')
           echo "::add-mask::$B64"
