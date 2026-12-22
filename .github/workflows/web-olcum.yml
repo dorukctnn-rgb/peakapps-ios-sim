@@ -1,0 +1,177 @@
+# Free web-build measurement for PRIVATE Expo apps: exports the web build of one commit on a standard Linux runner of this
+# PUBLIC repo (free minutes), then measures screens in headless Chromium or runs an e2e script of the app repo itself.
+# Several runs go at the same time.
+#
+# THIS REPO IS PUBLIC. Run logs are world-readable. Rules this workflow keeps (same model as android-test):
+# - Only workflow_dispatch, only the repo owner, only main (job `if`).
+# - App source comes from the private repo with APP_REPO_PAT and stays on the runner. No upload-artifact, no cache.
+# - Every command writes to a file; the log shows step names, pass/fail and counts only. On a failure not even filtered
+#   error lines are printed: the log tails go to the private evidence branch.
+# - Repo name, app name, the measured addresses and arguments are read from the event file, never from env or a script line.
+# - Evidence (pictures, sonuc.json, sonuc.txt, log tails) is pushed to evidence/web/<date>-<sha>-<tag> of the PRIVATE app repo.
+# - Third-party actions pinned by commit SHA.
+#
+# Secret in THIS repo: APP_REPO_PAT (fine-grained, Contents: read and write on the private app repos).
+name: web-olcum
+run-name: web-olcum ${{ inputs.tag }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_repo:
+        description: "Private app repo (owner/name)"
+        required: true
+        default: owner/private-app
+      ref:
+        description: "Full 40-character commit SHA of the app repo"
+        required: true
+      commands:
+        description: 'JSON list of measurements, see web/run.mjs: [["pro",...],["plan",...],["walk",...]]'
+        required: true
+      tag:
+        description: "Random tag of this run (a-z0-9, 6-16 characters)"
+        required: true
+      app_dir:
+        description: "App folder inside the app repo (monorepo)"
+        required: false
+        default: "."
+      public_env:
+        description: "EXPO_PUBLIC_* flags of the export, space separated. Never a secret."
+        required: false
+        default: "EXPO_PUBLIC_E2E=1"
+      sizes:
+        description: "Screen sizes, empty = the five standard ones"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-olcum-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  web:
+    if: github.actor == github.repository_owner && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    defaults:
+      run:
+        shell: bash
+    env:
+      REF: ${{ inputs.ref }}
+      TAG: ${{ inputs.tag }}
+      CI: "1"
+      EXPO_NO_TELEMETRY: "1"
+    steps:
+      - name: Mask names, check inputs and secret
+        env:
+          APP_REPO_PAT: ${{ secrets.APP_REPO_PAT }}
+        run: |
+          in() { jq -r ".inputs.$1 // \"\"" "$GITHUB_EVENT_PATH"; }
+          APP_REPO=$(in app_repo); APP_SUB=$(in app_dir); PUB=$(in public_env); SIZES=$(in sizes)
+          echo "::add-mask::$APP_REPO"
+          echo "::add-mask::${APP_REPO##*/}"
+          echo "::add-mask::${APP_REPO%%/*}"
+          [ "$APP_SUB" = "." ] || [ -z "$APP_SUB" ] || echo "::add-mask::$APP_SUB"
+          [ -n "$APP_REPO_PAT" ] || { echo "APP_REPO_PAT missing in this repo"; exit 1; }
+          [[ "$APP_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "app_repo must be owner/name"; exit 1; }
+          [[ "$REF" =~ ^[0-9a-f]{40}$ ]] || { echo "ref must be a full 40-character commit SHA"; exit 1; }
+          [[ "$TAG" =~ ^[a-z0-9]{6,16}$ ]] || { echo "tag must be 6-16 of a-z0-9"; exit 1; }
+          [[ "${APP_SUB:=.}" =~ ^[A-Za-z0-9_./-]+$ ]] && [[ "$APP_SUB" != *..* ]] && [[ "$APP_SUB" != /* ]] || { echo "app_dir must be a folder inside the repo"; exit 1; }
+          [[ "$PUB" =~ ^(EXPO_PUBLIC_[A-Z0-9_]+=[A-Za-z0-9_.-]*( |$))*$ ]] || { echo "public_env must be EXPO_PUBLIC_NAME=value pairs"; exit 1; }
+          [[ "$SIZES" =~ ^([0-9]{3,4}x[0-9]{3,4}(,|$))*$ ]] || { echo "sizes must look like 375x667,390x844"; exit 1; }
+          in commands > "$RUNNER_TEMP/commands.json"
+          jq -e 'type=="array" and length>0 and all(.[]; type=="array" and (.[0]=="pro" or .[0]=="plan" or .[0]=="walk") and all(.[]; type=="string"))' "$RUNNER_TEMP/commands.json" > /dev/null 2>&1 || { echo "commands must be a JSON list of pro/plan/walk lists"; exit 1; }
+          printf '%s\n' "$PUB" > "$RUNNER_TEMP/public_env"
+          printf '%s\n' "$SIZES" > "$RUNNER_TEMP/sizes"
+          { echo "APP_REPO=$APP_REPO"; echo "APP_DIR=$(realpath -m "$GITHUB_WORKSPACE/app/$APP_SUB")"; echo "PW_DIR=$RUNNER_TEMP/pw"; } >> "$GITHUB_ENV"
+          mkdir -p "$GITHUB_WORKSPACE/evidence"
+          echo "inputs ok, secret present, $(jq length "$RUNNER_TEMP/commands.json") measurement(s)"
+
+      - name: Harness checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          path: harness
+          persist-credentials: false
+
+      - name: App checkout (private)
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: ${{ inputs.app_repo }}
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.APP_REPO_PAT }}
+          path: app
+          persist-credentials: false
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: Browser and fonts
+        run: |
+          # the browser build the local measurements use, and the fonts phones fall back to (Asian scripts, Roboto)
+          ( mkdir -p "$PW_DIR" && cd "$PW_DIR" && npm init -y && npm i --no-audit --no-fund playwright-core@1.63.0 && npx playwright-core install chromium-headless-shell ) > "$RUNNER_TEMP/browser.log" 2>&1 &
+          B=$!
+          ( sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends fonts-noto-cjk fonts-roboto fonts-liberation fonts-noto-color-emoji ) > "$RUNNER_TEMP/fonts.log" 2>&1 || echo "fonts: not installed"
+          wait $B || { echo "browser install failed"; exit 1; }
+          SHELL_BIN=$(find "$HOME/.cache/ms-playwright" -type f \( -name chrome-headless-shell -o -name headless_shell \) | head -1)
+          [ -x "$SHELL_BIN" ] && command -v google-chrome > /dev/null || { echo "no browser"; exit 1; }
+          echo "CHROME_SHELL=$SHELL_BIN" >> "$GITHUB_ENV"
+          echo "browser ready"
+
+      - name: Install packages
+        run: |
+          [ -f "$APP_DIR/package.json" ] || { echo "no package.json"; exit 1; }
+          cd "$APP_DIR"
+          if [ -f app.json ]; then jq '.expo // .' app.json > "$RUNNER_TEMP/config.json" 2> /dev/null && node "$GITHUB_WORKSPACE/harness/scripts/mask-ids.mjs" "$RUNNER_TEMP/config.json" || true; fi
+          npm ci --no-audit --no-fund > "$RUNNER_TEMP/npm.log" 2>&1 || { tail -n 80 "$RUNNER_TEMP/npm.log" > "$GITHUB_WORKSPACE/evidence/npm-tail.log"; echo "npm ci failed (tail is in the private evidence)"; exit 1; }
+          echo "packages installed"
+
+      - name: Web export
+        run: |
+          cd "$APP_DIR"
+          mapfile -t PUB < <(tr ' ' '\n' < "$RUNNER_TEMP/public_env" | grep . || true)
+          env "${PUB[@]}" npx expo export -p web --output-dir dist-web > "$RUNNER_TEMP/export.log" 2>&1 || { tail -n 120 "$RUNNER_TEMP/export.log" > "$GITHUB_WORKSPACE/evidence/export-tail.log"; echo "export failed (tail is in the private evidence)"; exit 1; }
+          [ -f dist-web/index.html ] || { echo "export has no index.html"; exit 1; }
+          [ -e dist ] || ln -s dist-web dist
+          # scripts written on the desk computer name the installed Chrome by its Windows path: give them this one there
+          for D in "C:/Program Files (x86)/Google/Chrome/Application" "C:/Program Files/Google/Chrome/Application"; do mkdir -p "$D"; ln -sf "$(command -v google-chrome)" "$D/chrome.exe"; done
+          echo "web build ready"
+
+      - name: Measure
+        run: |
+          BOY=$(cat "$RUNNER_TEMP/sizes"); export BOY
+          node harness/web/run.mjs "$APP_DIR" "$GITHUB_WORKSPACE/evidence" "$RUNNER_TEMP/commands.json" 2> "$RUNNER_TEMP/measure.err" && RC=0 || RC=$?
+          [ -s "$RUNNER_TEMP/measure.err" ] && tail -n 60 "$RUNNER_TEMP/measure.err" > "$GITHUB_WORKSPACE/evidence/olcum-hata.log"
+          [ "$RC" -eq 0 ] && echo "all passed" || { echo "not all passed"; exit 1; }
+
+      - name: Push evidence to the private repo
+        if: always()
+        env:
+          APP_REPO_PAT: ${{ secrets.APP_REPO_PAT }}
+        run: |
+          OUT="$GITHUB_WORKSPACE/evidence"
+          [ -d "$OUT" ] && [ -n "${APP_REPO:-}" ] || { echo "no evidence folder"; exit 0; }
+          find "$OUT" -type f ! -name '*.png' ! -name '*.jpg' ! -name '*.json' ! -name '*.txt' ! -name '*.md' ! -name '*.log' -delete 2>/dev/null
+          COUNT=$(find "$OUT" -type f | wc -l | tr -d ' ')
+          [ "$COUNT" -gt 0 ] || { echo "no evidence files"; exit 0; }
+          BR="evidence/web/$(date -u +%Y-%m-%d)-${REF:0:7}-${TAG}"
+          B64=$(printf 'x-access-token:%s' "$APP_REPO_PAT" | base64 | tr -d '\n')
+          echo "::add-mask::$B64"
+          cd "$OUT"
+          rm -rf .git
+          git init -q -b "$BR"
+          git add -A
+          git -c user.name="web-runner" -c user.email="web-runner@users.noreply.github.com" commit -q -m "Web measurement evidence: run ${GITHUB_RUN_ID}, app ${REF:0:7}, ${COUNT} files"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $B64" push -q "https://github.com/${APP_REPO}.git" "HEAD:refs/heads/${BR}" >/dev/null 2>&1 \
+            && echo "evidence pushed (${COUNT} files)" \
+            || { echo "evidence push FAILED (token needs Contents write on the app repo)"; exit 1; }
+
+      - name: Clean up
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP"/*.log "$RUNNER_TEMP"/*.err "$RUNNER_TEMP"/*.json "$RUNNER_TEMP/public_env" "$GITHUB_WORKSPACE/app" "$GITHUB_WORKSPACE/evidence"
+          echo "cleaned"
