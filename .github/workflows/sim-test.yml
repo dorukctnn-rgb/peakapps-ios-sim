@@ -162,7 +162,7 @@ jobs:
           APP=$(ls -d "$RUNNER_TEMP"/dd/Build/Products/Release-iphonesimulator/*.app | head -1)
           [ -d "$APP" ] || { echo "no .app produced"; exit 1; }
           echo "APP_PATH=$APP" >> "$GITHUB_ENV"
-          echo "BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" >> "$GITHUB_ENV"
+          B=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"); echo "::add-mask::$B"; echo "BUNDLE_ID=$B" >> "$GITHUB_ENV"
 
       - name: Maestro
         run: |
