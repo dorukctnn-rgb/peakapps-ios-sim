@@ -6,6 +6,7 @@ Steps (one JSON array each; ids are React Native testIDs = Android resource-ids)
   ["clear"]              app data erased, app started (a new person)      ["restart"]            force-stop + start
   ["offline"]/["online"] airplane mode on / off                           ["open", "/route"]     deep link
   ["tap", id]            wait for it, tap it                              ["tapIf", id]          tap it when it is there
+  ["tapPrefix", start]   tap the first element whose id starts so         ["repeat", n, [steps]]
   ["tapText", regex]     tap the first element with this text             ["type", id, "text"]
   ["see", id, note]      must be on screen within 25 s                    ["not", id, note]      must not be on screen now
   ["seeAny", [ids], note]                                                 ["seeText", regex, note]
@@ -36,6 +37,14 @@ def visible(root, want):
     for n in c.nodes(root):
         b = c.bounds(n)
         if b and rid_match(n, want) and b[1] < c.SCREEN[1] and b[3] > 0 and b[0] < c.SCREEN[0]:
+            return b
+    return None
+
+
+def by_prefix(root, start):
+    for n in c.nodes(root):
+        b = c.bounds(n)
+        if b and n.get("resource-id", "").split("/")[-1].startswith(start) and n.get("enabled") == "true" and b[1] < c.SCREEN[1]:
             return b
     return None
 
@@ -110,6 +119,17 @@ def run(step):
         if b:
             c.tap(*middle(b))
             time.sleep(1.5)
+    elif op == "tapPrefix":
+        b = until(lambda r: by_prefix(r, args[0]), 25)
+        if b:
+            c.tap(*middle(b))
+            time.sleep(1.5)
+        else:
+            check(False, f"tap {args[0]}*", "not on screen")
+    elif op == "repeat":
+        for _ in range(args[0]):
+            for inner in args[1]:
+                run(inner)
     elif op == "tapText":
         b = until(lambda r: text_at(r, args[0]), 25)
         if b:
