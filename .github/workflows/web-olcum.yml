@@ -9,6 +9,7 @@
 #   error lines are printed: the log tails go to the private evidence branch.
 # - Repo name, app name, the measured addresses and arguments are read from the event file, never from env or a script line.
 # - Evidence (pictures, sonuc.json, sonuc.txt, log tails) is pushed to evidence/web/<date>-<sha>-<tag> of the PRIVATE app repo.
+# - package=1 pushes the web build (tar.gz in parts) to olcum/paket-<tag> of the PRIVATE app repo; the caller deletes that branch.
 # - Third-party actions pinned by commit SHA.
 #
 # Secret in THIS repo: APP_REPO_PAT (fine-grained, Contents: read and write on the private app repos).
@@ -26,7 +27,7 @@ on:
         description: "Full 40-character commit SHA of the app repo"
         required: true
       commands:
-        description: 'JSON list of measurements, see web/run.mjs: [["pro",...],["plan",...],["walk",...]]'
+        description: 'JSON list of measurements, see web/run.mjs: [["pro",...],["plan",...],["walk",...]]; [] with package=1'
         required: true
       tag:
         description: "Random tag of this run (a-z0-9, 6-16 characters)"
@@ -36,11 +37,16 @@ on:
         required: false
         default: "."
       public_env:
-        description: "EXPO_PUBLIC_* flags of the export, space separated. Never a secret."
+        description: "EXPO_PUBLIC_* flags of the export, space separated, or none. Never a secret."
         required: false
         default: "EXPO_PUBLIC_E2E=1"
       sizes:
         description: "Screen sizes, empty = the five standard ones"
+        required: false
+        default: ""
+
+      package:
+        description: "1 = also hand the web build itself back, on a temporary branch of the private repo"
         required: false
         default: ""
 
@@ -71,6 +77,7 @@ jobs:
         run: |
           inp() { jq -r ".inputs.$1 // \"\"" "$GITHUB_EVENT_PATH"; }
           APP_REPO=$(inp app_repo); APP_SUB=$(inp app_dir); PUB=$(inp public_env); SIZES=$(inp sizes)
+          [ "$PUB" = none ] && PUB=""
           echo "::add-mask::$APP_REPO"
           echo "::add-mask::${APP_REPO##*/}"
           echo "::add-mask::${APP_REPO%%/*}"
@@ -83,7 +90,10 @@ jobs:
           [[ "$PUB" =~ ^(EXPO_PUBLIC_[A-Z0-9_]+=[A-Za-z0-9_.-]*( |$))*$ ]] || { echo "public_env must be EXPO_PUBLIC_NAME=value pairs"; exit 1; }
           [[ "$SIZES" =~ ^([0-9]{3,4}x[0-9]{3,4}(,|$))*$ ]] || { echo "sizes must look like 375x667,390x844"; exit 1; }
           inp commands > "$RUNNER_TEMP/commands.json"
-          jq -e 'type=="array" and length>0 and all(.[]; type=="array" and (.[0]=="pro" or .[0]=="plan" or .[0]=="walk") and all(.[]; type=="string"))' "$RUNNER_TEMP/commands.json" > /dev/null 2>&1 || { echo "commands must be a JSON list of pro/plan/walk lists"; exit 1; }
+          jq -e 'type=="array" and all(.[]; type=="array" and (.[0]=="pro" or .[0]=="plan" or .[0]=="walk") and all(.[]; type=="string"))' "$RUNNER_TEMP/commands.json" > /dev/null 2>&1 || { echo "commands must be a JSON list of pro/plan/walk lists"; exit 1; }
+          PACK=$(inp package); [[ "$PACK" =~ ^1?$ ]] || { echo "package must be 1 or empty"; exit 1; }
+          N=$(jq length "$RUNNER_TEMP/commands.json"); [ "$N" -gt 0 ] || [ -n "$PACK" ] || { echo "nothing to do"; exit 1; }
+          { echo "PACK=$PACK"; echo "N_JOBS=$N"; } >> "$GITHUB_ENV"
           printf '%s\n' "$PUB" > "$RUNNER_TEMP/public_env"
           printf '%s\n' "$SIZES" > "$RUNNER_TEMP/sizes"
           { echo "APP_REPO=$APP_REPO"; echo "APP_DIR=$(realpath -m "$GITHUB_WORKSPACE/app/$APP_SUB")"; echo "PW_DIR=$RUNNER_TEMP/pw"; } >> "$GITHUB_ENV"
@@ -149,7 +159,25 @@ jobs:
           for D in "C:/Program Files (x86)/Google/Chrome/Application" "C:/Program Files/Google/Chrome/Application"; do mkdir -p "$D"; ln -sf "$(command -v google-chrome)" "$D/chrome.exe"; done
           echo "web build ready"
 
+      - name: Hand the web build to the private repo
+        if: env.PACK == '1'
+        env:
+          APP_REPO_PAT: ${{ secrets.APP_REPO_PAT }}
+        run: |
+          B64=$(printf 'x-access-token:%s' "$APP_REPO_PAT" | base64 | tr -d '\n')
+          echo "::add-mask::$B64"
+          P="$RUNNER_TEMP/paket"; mkdir -p "$P"
+          # one file in a repo may not pass 100 MB
+          tar -C "$APP_DIR/dist-web" -cz . | split -b 90m - "$P/paket.tgz."
+          SIZE=$(du -sm "$P" | cut -f1)
+          cd "$P" && git init -q -b paket . > /dev/null 2>&1 && git add -A
+          git -c user.name="web-runner" -c user.email="web-runner@users.noreply.github.com" commit -q -m "Web build: run ${GITHUB_RUN_ID}, app ${REF:0:7}"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $B64" push -q "https://github.com/${APP_REPO}.git" "HEAD:refs/heads/olcum/paket-${TAG}" > /dev/null 2>&1 || { echo "web build push FAILED"; exit 1; }
+          rm -rf "$P"
+          echo "web build handed over (${SIZE} MB)"
+
       - name: Measure
+        if: env.N_JOBS != '0'
         run: |
           BOY=$(cat "$RUNNER_TEMP/sizes"); export BOY
           node harness/web/run.mjs "$APP_DIR" "$GITHUB_WORKSPACE/evidence" "$RUNNER_TEMP/commands.json" 2> "$RUNNER_TEMP/measure.err" && RC=0 || RC=$?
