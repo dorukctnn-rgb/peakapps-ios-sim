@@ -97,13 +97,9 @@ jobs:
           persist-credentials: false
 
       - name: App checkout (private)
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          repository: ${{ inputs.app_repo }}
-          ref: ${{ inputs.ref }}
-          token: ${{ secrets.APP_REPO_PAT }}
-          path: app
-          persist-credentials: false
+        env:
+          APP_REPO_PAT: ${{ secrets.APP_REPO_PAT }}
+        run: bash "$GITHUB_WORKSPACE/harness/scripts/quiet-checkout.sh" app
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:

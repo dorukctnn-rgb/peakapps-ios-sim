@@ -106,22 +106,10 @@ jobs:
           path: harness
           persist-credentials: false
 
-      # plain git instead of actions/checkout: that one prints the commit's subject line in this public log
       - name: App checkout (private)
         env:
           APP_REPO_PAT: ${{ secrets.APP_REPO_PAT }}
-        run: |
-          B64=$(printf 'x-access-token:%s' "$APP_REPO_PAT" | base64 | tr -d '\n')
-          echo "::add-mask::$B64"
-          mkdir -p app && cd app && git init -q -b app . > /dev/null 2>&1
-          OK=
-          for I in 1 2 3; do
-            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $B64" fetch -q --depth 1 "https://github.com/${APP_REPO}.git" "$REF" > /dev/null 2>&1 && { OK=1; break; }
-            sleep 5
-          done
-          [ -n "$OK" ] || { echo "commit not found, or the token has no access"; exit 1; }
-          git checkout -q FETCH_HEAD > /dev/null 2>&1 || { echo "checkout failed"; exit 1; }
-          echo "app source ready"
+        run: bash "$GITHUB_WORKSPACE/harness/scripts/quiet-checkout.sh" app
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:

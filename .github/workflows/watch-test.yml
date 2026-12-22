@@ -80,14 +80,16 @@ jobs:
           done
           [ -n "$APP_REPO_PAT" ] || { echo "The APP_REPO_PAT secret is missing in this repo."; exit 1; }
 
-      - name: App checkout (private)
-        uses: actions/checkout@v5
+      - name: Harness checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          repository: ${{ inputs.app_repo }}
-          ref: ${{ inputs.ref }}
-          token: ${{ secrets.APP_REPO_PAT }}
-          path: app
+          path: harness
           persist-credentials: false
+
+      - name: App checkout (private)
+        env:
+          APP_REPO_PAT: ${{ secrets.APP_REPO_PAT }}
+        run: bash "$GITHUB_WORKSPACE/harness/scripts/quiet-checkout.sh" app
 
       - uses: actions/setup-node@v5
         with:

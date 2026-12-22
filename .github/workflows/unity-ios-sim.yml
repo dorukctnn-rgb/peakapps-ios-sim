@@ -62,7 +62,7 @@ jobs:
           X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1); [ -n "$X" ] && sudo xcode-select -s "$X"
           xcodebuild -version | sed -n 1p
           grep -q "SDKROOT = iphonesimulator" app/Unity-iPhone.xcodeproj/project.pbxproj || { echo "the export is not a simulator export (Tools/ios-push.sh --sim)"; exit 1; }
-          echo "export present ($(du -sh app | cut -f1)), $(git -C app log -1 --format=%s | sed 's/[^A-Za-z0-9 :.-]//g')"
+          echo "export present ($(du -sh app | cut -f1))"
 
       - name: Build (Release, iphonesimulator arm64, no signing)
         working-directory: app
