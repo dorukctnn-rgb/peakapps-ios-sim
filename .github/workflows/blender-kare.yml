@@ -69,7 +69,7 @@ jobs:
           [[ "$REF" =~ ^[0-9a-f]{40}$ ]] || { echo "ref must be a full 40-character commit SHA"; exit 1; }
           [[ "$TAG" =~ ^[a-z0-9]{6,16}$ ]] || { echo "tag must be 6-16 of a-z0-9"; exit 1; }
           [[ "$BV" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "blender must look like 4.5.3"; exit 1; }
-          [[ "$SHOT" =~ ^[A-Za-z0-9_.=\ -]{1,200}$ ]] || { echo "shot: letters, digits, space, _ . = -"; exit 1; }
+          [[ "$SHOT" =~ ^[A-Za-z0-9_.=\ ,-]{1,200}$ ]] || { echo "shot: letters, digits, space, _ . = , -"; exit 1; }
           echo "APP_REPO=$APP_REPO" >> "$GITHUB_ENV"
           mkdir -p "$GITHUB_WORKSPACE/evidence"
           echo "inputs ok"
@@ -93,7 +93,7 @@ jobs:
           cd app/kare
           read -r -a ARGS <<< "$SHOT"
           bash calistir.sh "$RUNNER_TEMP/blender/blender" "$GITHUB_WORKSPACE/evidence" "${ARGS[@]}" > "$RUNNER_TEMP/draw.log" 2>&1 && RC=0 || RC=$?
-          { grep -nE 'Error|Traceback|line [0-9]+' "$RUNNER_TEMP/draw.log" | tail -n 60; echo ----; tail -n 80 "$RUNNER_TEMP/draw.log"; } > "$GITHUB_WORKSPACE/evidence/gunluk-${NO}.log"
+          { grep -nE 'Error|Traceback|line [0-9]+' "$RUNNER_TEMP/draw.log" | tail -n 60 || true; echo ----; tail -n 80 "$RUNNER_TEMP/draw.log"; } > "$GITHUB_WORKSPACE/evidence/gunluk-${NO}.log"
           [ "$RC" -eq 0 ] && echo "drawn" || { echo "failed (tail is in the private evidence)"; exit 1; }
       - name: Push pictures to the private repo
         if: always()
