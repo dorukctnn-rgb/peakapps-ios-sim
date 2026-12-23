@@ -12,7 +12,7 @@ on:
     inputs:
       build_number: { description: "CFBundleVersion (goes up by one per upload)", required: true, default: "1" }
       mode: { description: "check | build | upload", required: true, default: check, type: choice, options: [check, build, upload] }
-      runner: { description: "macOS image", required: true, default: macos-26, type: choice, options: [macos-26, macos-15] }
+      runner: { description: "runner image", required: true, default: macos-26, type: choice, options: [macos-26, macos-15, ubuntu-latest] } # ubuntu-latest: only for mode=check (keys and secrets; Mac queues can be long)
 
 permissions:
   contents: read
@@ -39,6 +39,7 @@ jobs:
           C: ${{ secrets.RC_CERT_KEY }}
         run: |
           [[ "$BN" =~ ^[0-9]+$ ]] || { echo "build_number must be digits"; exit 1; }
+          if [ "$MODE" != check ] && [ "$(uname)" != Darwin ]; then echo "build and upload need a macOS runner"; exit 1; fi
           [ -n "$K" ] || { echo "RC_DEPLOY_KEY missing"; exit 1; }
           if [ "$MODE" != check ]; then [ -n "$A" ] && [ -n "$C" ] || { echo "signing secrets missing"; exit 1; }; fi
           echo "::add-mask::com.peakapps.trailerking"
@@ -63,8 +64,9 @@ jobs:
 
       - name: Xcode and tools
         run: |
-          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1); [ -n "$X" ] && sudo xcode-select -s "$X"
-          xcodebuild -version | sed -n 1p
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1 || true)
+          if [ -n "$X" ]; then sudo xcode-select -s "$X"; fi
+          if [ "$(uname)" = Darwin ]; then xcodebuild -version | sed -n 1p; else echo "no Xcode on this runner"; fi
           bash harness/scripts/safe-run.sh "$RUNNER_TEMP/pip.log" python3 -m pip install --break-system-packages "codemagic-cli-tools==0.61.*"
           df -h "$GITHUB_WORKSPACE" | tail -1 | awk '{print "free " $4}'
           if [ -d app/Unity-iPhone.xcodeproj ]; then echo "export present ($(du -sh app | cut -f1))"
