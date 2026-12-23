@@ -59,7 +59,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: sim-test-${{ inputs.app_repo }}
+  group: sim-video-${{ inputs.app_repo }}-${{ inputs.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -332,7 +332,7 @@ jobs:
                 RAN=$((RAN + 1))
                 printf '%-46s %-4s %-6s %-9s %s\n' "$CELL" "$RC" "$TESTS" "$FAILS" "$(( $(date +%s) - CT0 ))"
                 # Keep only png, junit and the collector's jpg/json states in the evidence folder.
-                find "$OUT/$CELL" -type f ! -name '*.png' ! -name 'junit.xml' ! -name 'maestro*-tail.log' ! -path '*/snaps/*.jpg' ! -path '*/snaps/*.json' -delete 2>/dev/null
+                find "$OUT/$CELL" -type f ! -name '*.png' ! -name '*.mp4' ! -name 'junit.xml' ! -name 'maestro*-tail.log' ! -path '*/snaps/*.jpg' ! -path '*/snaps/*.json' -delete 2>/dev/null
               done
             done
             xcrun simctl shutdown "$UDID" >/dev/null 2>&1
@@ -349,7 +349,7 @@ jobs:
         run: |
           OUT="$GITHUB_WORKSPACE/evidence"
           [ -d "$OUT" ] || { echo "no evidence folder"; exit 0; }
-          find "$OUT" -type f ! -name '*.png' ! -name 'junit.xml' ! -name 'maestro*-tail.log' ! -path '*/snaps/*.jpg' ! -path '*/snaps/*.json' -delete 2>/dev/null
+          find "$OUT" -type f ! -name '*.png' ! -name '*.mp4' ! -name 'junit.xml' ! -name 'maestro*-tail.log' ! -path '*/snaps/*.jpg' ! -path '*/snaps/*.json' -delete 2>/dev/null
           COUNT=$(find "$OUT" -type f | wc -l | tr -d ' ')
           [ "$COUNT" -gt 0 ] || { echo "no png or junit files"; exit 0; }
           BR="evidence/sim/$(date -u +%Y-%m-%d-%H%M)"
