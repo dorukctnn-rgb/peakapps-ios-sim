@@ -59,7 +59,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: sim-video-${{ inputs.app_repo }}-${{ inputs.ref }}
+  group: sim-video-${{ inputs.app_repo }}-${{ inputs.ref }}-${{ inputs.runner }}
   cancel-in-progress: false
 
 jobs:
@@ -227,120 +227,7 @@ jobs:
       - name: Run the matrix
         id: matrix
         run: |
-          set +e
-          export PATH="$HOME/.maestro/bin:$PATH"
-          OUT="$GITHUB_WORKSPACE/evidence"
-          mkdir -p "$OUT"
-          LIMIT=$(( ${MAX_MINUTES:-300} > 350 ? 350 : ${MAX_MINUTES:-300} ))
-          DEADLINE=$(( JOB_START + (LIMIT - 20) * 60 ))
-          CELL_TIMEOUT=2100 # 20 min was too short at the largest text size (run 47433201955: 4 cells cut at 1200 s with no junit)
-          DRIVER_PORT=22087
-          COLLECTOR_PORT=9099
-          FAILED=0
-          RAN=0
-          SKIPPED=0
-          [ "$LANGS" = "all" ] && LANGS="en,tr,de,fr,es,it,pt,ja,ko,nl"
-          locale_of() {
-            case "$1" in
-              en) echo en_US;; tr) echo tr_TR;; de) echo de_DE;; fr) echo fr_FR;; es) echo es_ES;; it) echo it_IT;;
-              pt) echo pt_BR;; ja) echo ja_JP;; ko) echo ko_KR;; nl) echo nl_NL;; *) echo "$1";;
-            esac
-          }
-          # A junit file for cells that never reached Maestro (install failure, skipped for time), so the evidence says why.
-          note_junit() {
-            mkdir -p "$OUT/$1"
-            printf '<?xml version="1.0" encoding="UTF-8"?>\n<testsuites><testsuite name="%s" tests="1" failures="%s" skipped="%s"><testcase name="%s">%s</testcase></testsuite></testsuites>\n' \
-              "$1" "$2" "$3" "$4" "$5" > "$OUT/$1/junit.xml"
-          }
-          # Flow files to run
-          if [ -n "$FLOWS_ONLY" ]; then
-            FLOWS=()
-            IFS=',' read -ra PFX <<< "$FLOWS_ONLY"
-            for P in "${PFX[@]}"; do
-              for F in "$GITHUB_WORKSPACE/app/.maestro/$P"*.yaml; do [ -f "$F" ] && FLOWS+=("$F"); done
-            done
-          else
-            FLOWS=("$GITHUB_WORKSPACE/app/.maestro")
-          fi
-          [ "${#FLOWS[@]}" -gt 0 ] || { echo "no flow file matches"; echo "failed=1" >> "$GITHUB_OUTPUT"; exit 0; }
-          IFS=',' read -ra SIZE_LIST <<< "$SIZES"
-          IFS=',' read -ra LANG_LIST <<< "$LANGS"
-          printf '%-46s %-4s %-6s %-9s %s\n' cell rc tests failures seconds
-          while IFS=$'\t' read -r KEY UDID TYPE RT; do
-            [ -n "$KEY" ] || continue
-            xcrun simctl shutdown all >/dev/null 2>&1
-            xcrun simctl boot "$UDID" >/dev/null 2>&1
-            xcrun simctl bootstatus "$UDID" -b >/dev/null 2>&1 </dev/null
-            xcrun simctl status_bar "$UDID" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3 >/dev/null 2>&1
-            xcrun simctl ui "$UDID" appearance dark >/dev/null 2>&1
-            for SIZE in "${SIZE_LIST[@]}"; do
-              xcrun simctl ui "$UDID" content_size "$SIZE" >/dev/null 2>&1 || echo "content_size $SIZE not accepted"
-              for LANG_CODE in "${LANG_LIST[@]}"; do
-                CELL="${KEY}_${LANG_CODE}_${SIZE}"
-                if [ "$(date +%s)" -gt "$DEADLINE" ]; then
-                  SKIPPED=$((SKIPPED + 1))
-                  note_junit "$CELL" 0 1 "skipped for time" "<skipped message=\"job time limit\"/>"
-                  continue
-                fi
-                CT0=$(date +%s)
-                mkdir -p "$OUT/$CELL"
-                xcrun simctl uninstall "$UDID" "$BUNDLE_ID" >/dev/null 2>&1
-                if ! xcrun simctl install "$UDID" "$APP_PATH" >/dev/null 2>&1; then
-                  FAILED=$((FAILED + 1))
-                  note_junit "$CELL" 1 0 "install" "<failure message=\"simctl install failed\"/>"
-                  printf '%-46s %-4s %-6s %-9s %s\n' "$CELL" 97 - - 0
-                  continue
-                fi
-                # Collector: screenshot + view hierarchy for every shot (snaps/NNN-name.jpg/.json), read through
-                # Maestro's own driver port; the Windows report (peak-ios-sim tools/report.mjs) checks overlaps from it.
-                node "$GITHUB_WORKSPACE/sim/scripts/collector.mjs" --udid "$UDID" --out "$OUT/$CELL/snaps" --bundle "$BUNDLE_ID" \
-                  --port "$COLLECTOR_PORT" --driver "$DRIVER_PORT" > "$RUNNER_TEMP/collector-$CELL.out" 2>&1 < /dev/null &
-                CPID=$!
-                for _ in 1 2 3 4 5 6 7 8 9 10; do curl -fs "http://127.0.0.1:$COLLECTOR_PORT/ping" >/dev/null 2>&1 && break; sleep 0.5; done
-                # Maestro writes takeScreenshot files relative to the working directory: the cell folder.
-                # The first cell on a fresh simulator can time out while Maestro's XCTest driver starts (run 47332056628:
-                # rc 1, no junit, no shot on SE and Pro Max): one more try when nothing was collected yet.
-                RC=1
-                for ATTEMPT in 1 2; do
-                  (
-                    cd "$OUT/$CELL" || exit 99
-                    perl -e 'alarm shift; exec @ARGV' "$CELL_TIMEOUT" maestro --device "$UDID" --driver-host-port "$DRIVER_PORT" test \
-                      -e COLLECTOR_PORT="$COLLECTOR_PORT" \
-                      -e APP_ID="$BUNDLE_ID" -e LANG_ARG="($LANG_CODE)" -e LOCALE_ARG="$(locale_of "$LANG_CODE")" -e CELL="$CELL" \
-                      --format junit --output "$OUT/$CELL/junit.xml" \
-                      --debug-output "$RUNNER_TEMP/debug/$CELL" --flatten-debug-output --test-output-dir "$RUNNER_TEMP/debug/$CELL" \
-                      "${FLOWS[@]}" > "$RUNNER_TEMP/maestro-$CELL.log" 2>&1 < /dev/null
-                  )
-                  RC=$?
-                  if [ "$RC" -ne 0 ] && [ "$ATTEMPT" = 1 ] && [ ! -s "$OUT/$CELL/junit.xml" ] && [ -z "$(ls "$OUT/$CELL/snaps" 2>/dev/null | grep -E '[.]jpg$' | head -1)" ]; then
-                    echo "$CELL: Maestro did not start (rc $RC), trying once more"
-                    cp "$RUNNER_TEMP/maestro-$CELL.log" "$RUNNER_TEMP/maestro-$CELL-attempt1.log"
-                    sleep 10
-                    continue
-                  fi
-                  break
-                done
-                # The end of Maestro's own log goes with the evidence (why a cell failed); it holds no secrets.
-                tail -n 120 "$RUNNER_TEMP/maestro-$CELL.log" > "$OUT/$CELL/maestro-tail.log" 2>/dev/null
-                [ -f "$RUNNER_TEMP/maestro-$CELL-attempt1.log" ] && tail -n 60 "$RUNNER_TEMP/maestro-$CELL-attempt1.log" > "$OUT/$CELL/maestro-attempt1-tail.log"
-                kill "$CPID" >/dev/null 2>&1; wait "$CPID" 2>/dev/null
-                # Maestro failure screenshots (png only) go next to the cell results.
-                mkdir -p "$OUT/$CELL/debug" && find "$RUNNER_TEMP/debug/$CELL" -name "*.png" -exec cp {} "$OUT/$CELL/debug/" \; 2>/dev/null
-                TESTS=$(grep -o '<testcase ' "$OUT/$CELL/junit.xml" 2>/dev/null | wc -l | tr -d ' ')
-                FAILS=$(grep -o '<failure' "$OUT/$CELL/junit.xml" 2>/dev/null | wc -l | tr -d ' ')
-                [ "$RC" -ne 0 ] && FAILED=$((FAILED + 1))
-                RAN=$((RAN + 1))
-                printf '%-46s %-4s %-6s %-9s %s\n' "$CELL" "$RC" "$TESTS" "$FAILS" "$(( $(date +%s) - CT0 ))"
-                # Keep only png, junit and the collector's jpg/json states in the evidence folder.
-                find "$OUT/$CELL" -type f ! -name '*.png' ! -name '*.mp4' ! -name 'junit.xml' ! -name 'maestro*-tail.log' ! -path '*/snaps/*.jpg' ! -path '*/snaps/*.json' -delete 2>/dev/null
-              done
-            done
-            xcrun simctl shutdown "$UDID" >/dev/null 2>&1
-          done < "$RUNNER_TEMP/devices.tsv"
-          echo "cells run: $RAN, failed: $FAILED, skipped: $SKIPPED"
-          echo "failed=$FAILED" >> "$GITHUB_OUTPUT"
-          echo "ran=$RAN" >> "$GITHUB_OUTPUT"
-          exit 0
+          bash "$GITHUB_WORKSPACE/app/.maestro/ota-proof.sh"
 
       - name: Push evidence to the private repo
         if: always()
@@ -352,7 +239,7 @@ jobs:
           find "$OUT" -type f ! -name '*.png' ! -name '*.mp4' ! -name 'junit.xml' ! -name 'maestro*-tail.log' ! -path '*/snaps/*.jpg' ! -path '*/snaps/*.json' -delete 2>/dev/null
           COUNT=$(find "$OUT" -type f | wc -l | tr -d ' ')
           [ "$COUNT" -gt 0 ] || { echo "no png or junit files"; exit 0; }
-          BR="evidence/sim/$(date -u +%Y-%m-%d-%H%M)"
+          BR="evidence/sim/$(date -u +%Y-%m-%d-%H%M)-ota-${GITHUB_RUN_ID}"
           B64=$(printf 'x-access-token:%s' "$APP_REPO_PAT" | base64 | tr -d '\n')
           echo "::add-mask::$B64"
           SHA=$(git -C app rev-parse --short HEAD 2>/dev/null || echo unknown)
