@@ -1,0 +1,97 @@
+# Upgrade proof on the free macOS runner: builds two versions of a PRIVATE Expo app (old and new), installs the new one
+# over the old one without an uninstall and runs the test script of the app repo (tests_ref: kos.sh + flows).
+# Public run logs are world-readable: no app source, no built .app, no artifacts; evidence goes to the private repo.
+name: ustune-kur
+on:
+  workflow_dispatch:
+    inputs:
+      app_repo: { description: "Private app repo (owner/name)", required: true, default: owner/private-app }
+      ref: { description: "Old version (full commit)", required: true, default: main }
+      ref_new: { description: "New version (full commit)", required: true, default: main }
+      tests_ref: { description: "Branch with kos.sh and flows", required: true, default: ustune-kur }
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: macos-latest
+    timeout-minutes: 170
+    defaults: { run: { shell: bash } }
+    env:
+      CI: "1"
+      EXPO_NO_TELEMETRY: "1"
+      MAESTRO_VERSION: "2.12.1"
+      MAESTRO_CLI_NO_ANALYTICS: "1"
+      MAESTRO_DRIVER_STARTUP_TIMEOUT: "240000"
+      MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED: "true"
+    steps:
+      - uses: actions/checkout@v5
+        with: { path: sim, persist-credentials: false }
+      - name: App checkouts (private)
+        env: { APP_REPO_PAT: "${{ secrets.APP_REPO_PAT }}" }
+        run: |
+          APP_REPO=$(jq -r '.inputs.app_repo // ""' "$GITHUB_EVENT_PATH")
+          for M in "$APP_REPO" "${APP_REPO##*/}" "${APP_REPO%%/*}"; do echo "::add-mask::$M"; done
+          echo "APP_REPO=$APP_REPO" >> "$GITHUB_ENV"
+          EV="$GITHUB_EVENT_PATH"
+          bash sim/scripts/quiet-checkout.sh old
+          jq '.inputs.ref = .inputs.ref_new' "$EV" > "$RUNNER_TEMP/ev1.json"; GITHUB_EVENT_PATH="$RUNNER_TEMP/ev1.json" bash sim/scripts/quiet-checkout.sh new
+          jq '.inputs.ref = .inputs.tests_ref' "$EV" > "$RUNNER_TEMP/ev2.json"; GITHUB_EVENT_PATH="$RUNNER_TEMP/ev2.json" bash sim/scripts/quiet-checkout.sh tests
+      - uses: actions/setup-node@v5
+        with: { node-version: "22" }
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: "17" }
+      - name: Tools
+        run: |
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1); [ -n "$X" ] && sudo xcode-select -s "$X"
+          xcodebuild -version
+          curl -fsSL "https://get.maestro.mobile.dev" | bash > "$RUNNER_TEMP/maestro-install.log" 2>&1 || { tail -5 "$RUNNER_TEMP/maestro-install.log"; exit 1; }
+          echo "$HOME/.maestro/bin" >> "$GITHUB_PATH"
+      - name: Packages (both)
+        run: |
+          (cd old && npm ci --no-audit --no-fund > "$RUNNER_TEMP/npm-old.log" 2>&1) & A=$!
+          (cd new && npm ci --no-audit --no-fund > "$RUNNER_TEMP/npm-new.log" 2>&1) & B=$!
+          wait $A || { grep -iE "error|ERR!" "$RUNNER_TEMP/npm-old.log" | cut -c1-200 | head -20; exit 1; }
+          wait $B || { grep -iE "error|ERR!" "$RUNNER_TEMP/npm-new.log" | cut -c1-200 | head -20; exit 1; }
+          echo "npm ci ok"
+      - name: Builds (Release, simulator)
+        run: |
+          fail() { grep -iE "error|ERR!|\[!\]" "$1" | cut -c1-220 | head -40; exit 1; }
+          for V in old new; do
+            T0=$(date +%s)
+            cd "$GITHUB_WORKSPACE/$V"
+            npx expo prebuild -p ios --no-install > "$RUNNER_TEMP/prebuild-$V.log" 2>&1 || fail "$RUNNER_TEMP/prebuild-$V.log"
+            (cd ios && pod install > "$RUNNER_TEMP/pods-$V.log" 2>&1) || fail "$RUNNER_TEMP/pods-$V.log"
+            WS=$(ls -d ios/*.xcworkspace | head -1); S=$(basename "$WS" .xcworkspace); echo "::add-mask::$S"
+            set +e
+            xcodebuild -workspace "$WS" -scheme "$S" -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+              -derivedDataPath "$RUNNER_TEMP/dd-$V" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES ARCHS=arm64 build > "$RUNNER_TEMP/xcodebuild-$V.log" 2>&1
+            RC=$?; set -e
+            grep -E ": error:|BUILD (SUCCEEDED|FAILED)" "$RUNNER_TEMP/xcodebuild-$V.log" | cut -c1-240 | head -40 || true
+            [ $RC -eq 0 ] || exit 1
+            APP=$(ls -d "$RUNNER_TEMP/dd-$V"/Build/Products/Release-iphonesimulator/*.app | head -1); [ -d "$APP" ] || exit 1
+            mkdir -p "$RUNNER_TEMP/app-$V"; cp -R "$APP" "$RUNNER_TEMP/app-$V/"
+            rm -rf "$RUNNER_TEMP/dd-$V"
+            echo "$V built in $(( $(date +%s) - T0 )) s"
+          done
+      - name: Upgrade test
+        run: |
+          UDID=$(node -e '
+            const {execFileSync:x}=require("child_process");const s=(...a)=>x("xcrun",["simctl",...a],{encoding:"utf8",maxBuffer:1<<26});
+            const i=JSON.parse(s("list","-j","devicetypes","runtimes"));const v=r=>r.version.split(".").map(Number);
+            const r=i.runtimes.filter(r=>r.isAvailable!==false&&/iOS/.test(r.name)).sort((a,b)=>v(b)[0]-v(a)[0]||(v(b)[1]||0)-(v(a)[1]||0))[0];
+            const t=(r.supportedDeviceTypes||i.devicetypes).filter(t=>/^iPhone \d+ Pro$/.test(t.name)).sort((a,b)=>+b.name.match(/\d+/)[0]-+a.name.match(/\d+/)[0])[0];
+            console.error(t.name+" on "+r.name);console.log(s("create","upgrade",t.identifier,r.identifier).trim())')
+          xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b > /dev/null 2>&1
+          export UDID OUT="$GITHUB_WORKSPACE/evidence" OLD_SRC="$GITHUB_WORKSPACE/old"
+          export OLD_APP="$(ls -d "$RUNNER_TEMP"/app-old/*.app)" NEW_APP="$(ls -d "$RUNNER_TEMP"/app-new/*.app)"
+          mkdir -p "$OUT"; bash tests/kos.sh
+      - name: Evidence to the private repo
+        if: always()
+        env: { APP_REPO_PAT: "${{ secrets.APP_REPO_PAT }}" }
+        run: |
+          OUT="$GITHUB_WORKSPACE/evidence"; [ -d "$OUT" ] || exit 0
+          BR="evidence/ustune-kur/$(date -u +%Y-%m-%d-%H%M)"
+          B64=$(printf 'x-access-token:%s' "$APP_REPO_PAT" | base64 | tr -d '\n'); echo "::add-mask::$B64"
+          cd "$OUT"; git init -q -b "$BR"; git add -A
+          git -c user.name="sim-runner" -c user.email="sim-runner@users.noreply.github.com" commit -q -m "Upgrade evidence: run ${GITHUB_RUN_ID}"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $B64" push -q "https://github.com/${APP_REPO}.git" "HEAD:refs/heads/${BR}" > /dev/null 2>&1 && echo "evidence pushed: ${BR}" || { echo "evidence push FAILED"; exit 1; }
