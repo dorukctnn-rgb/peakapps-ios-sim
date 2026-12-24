@@ -120,6 +120,19 @@ jobs:
           /usr/libexec/PlistBuddy -c "Add :ITSAppUsesNonExemptEncryption bool false" Info.plist || /usr/libexec/PlistBuddy -c "Set :ITSAppUsesNonExemptEncryption false" Info.plist
           echo "build $BN, ITSAppUsesNonExemptEncryption=false"
 
+      # Our own .mm files are compiled alone first: a mistake there shows up in one minute instead of after ten. Messages carry file names only.
+      - name: Native files check
+        if: inputs.mode != 'check'
+        working-directory: app
+        run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path); bad=0
+          PCH=$(find Classes -maxdepth 1 -name '*.pch' | head -1)
+          while IFS= read -r f; do
+            if xcrun clang -x objective-c++ -std=gnu++17 -fobjc-arc -fsyntax-only -arch arm64 -miphoneos-version-min=15.0 -isysroot "$SDK" ${PCH:+-include "$PCH"} -I. -IClasses -IClasses/Native -ILibraries -DINIT_SCRIPTING_BACKEND=1 -DRUNTIME_IL2CPP=1 "$f" > "$RUNNER_TEMP/mm.log" 2>&1; then echo "ok: $(basename "$f")"
+            else echo "BROKEN: $(basename "$f")"; grep -E 'error:' "$RUNNER_TEMP/mm.log" | sed -E 's#^.*/##; s/[A-Za-z0-9+\/=_-]{40,}/[long]/g' | cut -c1-240 | head -8 || true; bad=1; fi
+          done < <(find Libraries -name '*.mm')
+          exit $bad
+
       - name: Build ipa
         if: inputs.mode != 'check'
         working-directory: app
@@ -128,6 +141,19 @@ jobs:
           if [ -d Unity-iPhone.xcworkspace ]; then W="--workspace Unity-iPhone.xcworkspace"; else W="--project Unity-iPhone.xcodeproj"; fi
           bash ../harness/scripts/safe-run.sh "$RUNNER_TEMP/build.log" xcode-project build-ipa $W --scheme Unity-iPhone --ipa-directory "$RUNNER_TEMP/out"
           ls "$RUNNER_TEMP"/out/*.ipa >/dev/null && echo "ipa $(du -m "$RUNNER_TEMP"/out/*.ipa | cut -f1) MB (stays on this runner)"
+
+      # xcodebuild's own log is only on the runner; of it only the compiler's error lines are shown, without paths.
+      - name: Why the build failed
+        if: failure() && inputs.mode != 'check'
+        run: |
+          for l in /tmp/xcodebuild_logs/*.log "${TMPDIR:-/tmp}"/xcodebuild_logs/*.log "$RUNNER_TEMP/build.log"; do
+            [ -f "$l" ] || continue
+            echo "== $(basename "$l") ($(wc -l < "$l" | tr -d ' ') lines)"
+            grep -E '(: (fatal )?error: |^(clang|ld|error|swift[a-z-]*): |Killed|No space left|unable to execute command|LLVM ERROR|^(CompileC|SwiftCompile|Ld|PhaseScriptExecution) .*failed)' "$l" \
+              | grep -viE 'PRIVATE|password|token|secret|\.p8|\.p12|keychain|mobileprovision|certificate|Authorization|apiKey' \
+              | sed -E 's#/[^ :]*/([^/ :]+)#\1#g; s/[A-Za-z0-9+\/=_-]{60,}/[long]/g' | sort -u | cut -c1-300 | head -40 || true
+          done
+          df -h "$GITHUB_WORKSPACE" | tail -1 | awk '{print "free now " $4}'
 
       - name: Upload to App Store Connect (TestFlight internal)
         if: inputs.mode == 'upload'
