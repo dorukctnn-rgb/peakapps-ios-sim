@@ -1,0 +1,127 @@
+# Free iOS update package for PRIVATE Expo apps: `expo export --platform ios` of one commit on a standard Linux runner of this PUBLIC repo,
+# so the desk computer does not need its memory for it. Nothing is published to anybody: the package goes to a temporary branch of the
+# private app repo, the caller downloads it, checks it and deletes the branch.
+#
+# THIS REPO IS PUBLIC. Run logs are world-readable. Same rules as web-olcum: only workflow_dispatch, only the repo owner, only main; the app
+# source comes with APP_REPO_PAT and stays on the runner; every command writes to a file; no artifact, no cache; names are masked.
+# No EXPO_PUBLIC_* flag and no secret reaches the export: what an app needs has to be in its own source.
+#
+# Secret in THIS repo: APP_REPO_PAT (fine-grained, Contents: read and write on the private app repos).
+name: ota-paket
+run-name: ota-paket ${{ inputs.tag }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_repo:
+        description: "Private app repo (owner/name)"
+        required: true
+        default: owner/private-app
+      ref:
+        description: "Full 40-character commit SHA of the app repo"
+        required: true
+      tag:
+        description: "Random tag of this run (a-z0-9, 6-16 characters)"
+        required: true
+      drop_plugins:
+        description: "Config plugins left out of app.json for the export (comma), or empty"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ota-paket-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  paket:
+    if: github.actor == github.repository_owner && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      REF: ${{ inputs.ref }}
+      TAG: ${{ inputs.tag }}
+      CI: "1"
+      EXPO_NO_TELEMETRY: "1"
+      EAS_NO_VCS: "1"
+    steps:
+      - name: Mask names, check inputs and secret
+        env:
+          APP_REPO_PAT: ${{ secrets.APP_REPO_PAT }}
+        run: |
+          inp() { jq -r ".inputs.$1 // \"\"" "$GITHUB_EVENT_PATH"; }
+          APP_REPO=$(inp app_repo)
+          echo "::add-mask::$APP_REPO"
+          echo "::add-mask::${APP_REPO##*/}"
+          echo "::add-mask::${APP_REPO%%/*}"
+          [ -n "$APP_REPO_PAT" ] || { echo "APP_REPO_PAT missing in this repo"; exit 1; }
+          [[ "$APP_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "app_repo must be owner/name"; exit 1; }
+          [[ "$REF" =~ ^[0-9a-f]{40}$ ]] || { echo "ref must be a full 40-character commit SHA"; exit 1; }
+          [[ "$TAG" =~ ^[a-z0-9]{6,16}$ ]] || { echo "tag must be 6-16 of a-z0-9"; exit 1; }
+          [[ "$(inp drop_plugins)" =~ ^[A-Za-z0-9@/_.,-]*$ ]] || { echo "drop_plugins must be package names"; exit 1; }
+          echo "APP_REPO=$APP_REPO" >> "$GITHUB_ENV"
+          echo "inputs ok, secret present"
+
+      - name: Harness checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          path: harness
+          persist-credentials: false
+
+      - name: App checkout (private)
+        env:
+          APP_REPO_PAT: ${{ secrets.APP_REPO_PAT }}
+        run: bash "$GITHUB_WORKSPACE/harness/scripts/quiet-checkout.sh" app
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: Install packages
+        working-directory: app
+        run: npm ci --no-audit --no-fund > "$RUNNER_TEMP/npm.log" 2>&1 && echo "packages installed" || { echo "npm ci failed"; exit 1; }
+
+      - name: iOS export
+        working-directory: app
+        run: |
+          [ -z "$(ls -a | grep '^\.env')" ] || { echo "there is an .env file in the commit"; exit 1; }
+          node --input-type=module -e '
+            import { readFileSync, writeFileSync } from "node:fs";
+            const drop = (JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8")).inputs.drop_plugins || "").split(",").filter(Boolean);
+            if (!drop.length) process.exit(0);
+            const o = JSON.parse(readFileSync("app.json", "utf8")), e = o.expo ?? o, n = (e.plugins ?? []).length;
+            e.plugins = (e.plugins ?? []).filter((p) => !drop.includes(Array.isArray(p) ? p[0] : p));
+            if (e.plugins.length !== n - drop.length) { console.log("a plugin to leave out was not found"); process.exit(1); }
+            writeFileSync("app.json", JSON.stringify(o, null, 2));'
+          npx expo export --platform ios --output-dir dist --dump-assetmap --dump-sourcemap --clear > "$RUNNER_TEMP/export.log" 2>&1 || { echo "export failed"; exit 1; }
+          [ -f dist/metadata.json ] && [ -f dist/assetmap.json ] || { echo "export has no metadata"; exit 1; }
+          printf '%s\n' "$REF" > dist/COMMIT
+          echo "export ready: $(jq '.fileMetadata.ios.assets | length' dist/metadata.json) files"
+
+      - name: Hand the package to the private repo
+        env:
+          APP_REPO_PAT: ${{ secrets.APP_REPO_PAT }}
+        run: |
+          B64=$(printf 'x-access-token:%s' "$APP_REPO_PAT" | base64 | tr -d '\n')
+          echo "::add-mask::$B64"
+          P="$RUNNER_TEMP/paket"; mkdir -p "$P"
+          # one file in a repo may not pass 100 MB
+          tar -C "$GITHUB_WORKSPACE/app/dist" -cz . | split -b 90m - "$P/paket.tgz."
+          (cd "$P" && cat paket.tgz.* | sha256sum | cut -d' ' -f1 > SHA256)
+          SIZE=$(du -sm "$P" | cut -f1)
+          cd "$P" && git init -q -b paket . > /dev/null 2>&1 && git add -A
+          git -c user.name="web-runner" -c user.email="web-runner@users.noreply.github.com" commit -q -m "iOS update package: run ${GITHUB_RUN_ID}, app ${REF:0:7}"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $B64" push -q "https://github.com/${APP_REPO}.git" "HEAD:refs/heads/olcum/ota-${TAG}" > /dev/null 2>&1 || { echo "package push FAILED"; exit 1; }
+          echo "package handed over (${SIZE} MB)"
+
+      - name: Clean up
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP"/*.log "$RUNNER_TEMP/paket" "$GITHUB_WORKSPACE/app"
+          echo "cleaned"
