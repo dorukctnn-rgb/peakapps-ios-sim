@@ -124,7 +124,7 @@ jobs:
         if: inputs.mode != 'check'
         working-directory: app
         run: |
-          if [ -f Podfile ]; then bash ../harness/scripts/safe-run.sh "$RUNNER_TEMP/pod.log" pod install; fi
+          if [ -f Podfile ] && grep -q "^ *pod '" Podfile; then bash ../harness/scripts/safe-run.sh "$RUNNER_TEMP/pod.log" pod install; fi  # Unity writes an empty Podfile; the store library comes as a Swift package
           if [ -d Unity-iPhone.xcworkspace ]; then W="--workspace Unity-iPhone.xcworkspace"; else W="--project Unity-iPhone.xcodeproj"; fi
           bash ../harness/scripts/safe-run.sh "$RUNNER_TEMP/build.log" xcode-project build-ipa $W --scheme Unity-iPhone --ipa-directory "$RUNNER_TEMP/out"
           ls "$RUNNER_TEMP"/out/*.ipa >/dev/null && echo "ipa $(du -m "$RUNNER_TEMP"/out/*.ipa | cut -f1) MB (stays on this runner)"
