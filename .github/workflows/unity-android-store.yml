@@ -1,0 +1,231 @@
+# Trailer Wreck STORE version (Unity) Android App Bundle on a FREE Windows runner of the PUBLIC repo peakapps-ios-sim.
+# Made from unity-android.yml (Puffball). Different: reads branch trailer-android and checks that it is the export of that version; there is
+# no shared secret for the way back. NOTHING of the game is readable in this public repo: the log shows only sizes and step names, there is no
+# cache, and the one artifact (also the log of a failed step) is encrypted for the certificate below (CMS, AES-256, RSA-4096). Its private
+# half exists only on the owner's PC. The artifact lives one day; imzala.ps1 deletes it as soon as it has it.
+# Why Windows: the Gradle export made on the owner's PC carries Unity's IL2CPP toolchain for win-x64 only.
+# No signing key ever comes here: the bundle leaves with the runner's throwaway debug signature; Tools/AndroidMagaza/imzala.ps1 in the Unity
+# project takes it off and signs with the Play upload key on the owner's PC.
+# workflow_dispatch only (never a pull request), owner only, secrets only in environment store-release (main only).
+# Secret: RC_DEPLOY_KEY (read-only key of the private builds repo, already there).
+# Start: gh workflow run unity-android-store.yml -R dorukctnn-rgb/peakapps-ios-sim -f version=2.0.0 -f build_number=10 -f mode=build
+# Try the road without a new export: -f mode=check (key only, 1 min), or -f mode=build -f source=android (an older export of the other game).
+name: unity-android-store
+
+on:
+  workflow_dispatch:
+    inputs:
+      version: { description: "version the export must have (store/release.json)", required: true, default: "2.0.0" }
+      build_number: { description: "version code the export must have (store/release.json)", required: true, default: "10" }
+      mode: { description: "check | build", required: true, default: check, type: choice, options: [check, build] }
+      source: { description: "branch of the builds repo; android = rehearsal", required: true, default: trailer-android, type: choice, options: [trailer-android, android] }
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unity-android-store
+  cancel-in-progress: false
+
+jobs:
+  aab:
+    if: github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner
+    runs-on: windows-latest
+    environment: store-release
+    timeout-minutes: 120
+    defaults: { run: { shell: bash } }
+    env:
+      NDK_VERSION: "27.2.12479018"
+      MODE: ${{ inputs.mode }}
+      VER: ${{ inputs.version }}
+      BN: ${{ inputs.build_number }}
+      SRC: ${{ inputs.source }}
+      BUILDS: git@github.com:dorukctnn-rgb/ropecrew-builds.git
+      # public half of the transfer certificate; opens nothing
+      CERT: |
+        -----BEGIN CERTIFICATE-----
+        MIIFMTCCAxmgAwIBAgIUK/TaGEEkimuookKtnitKNMPYr5MwDQYJKoZIhvcNAQEL
+        BQAwKDEmMCQGA1UEAwwdVHJhaWxlciBXcmVjayBidW5kbGUgdHJhbnNmZXIwHhcN
+        MjYxMjI0MjAwODU3WhcNMzYxMjIxMjAwODU3WjAoMSYwJAYDVQQDDB1UcmFpbGVy
+        IFdyZWNrIGJ1bmRsZSB0cmFuc2ZlcjCCAiIwDQYJKoZIhvcNAQEBBQADggIPADCC
+        AgoCggIBAKqdkdBm+/Zx/zddAgt55cnWNKedkOIr/Pyi6AyDpkxt2fYUnRugK/td
+        FHI/0adUCSENVkXSB4V5pU9MyrTDvu1P4NOX3bV8viZjzTOjxZ2IAN6KYwrxcMJ9
+        aHpzCrLYOCs6E6SRuaxSyH+jF75k2pDgTz4xCWTqAC0T8Z6B5ncwgIcyL+BFnWfK
+        luwtnOhpHh+pYcsMfvZaDuWIaycqkab/gvUolF4OU8FdH2LF7RRGoqTB558Lm/Xq
+        AmRKQ4ByEu7oDdKX3LCrQ6qxCvx/Eo5gJxz3EK/OCAhIaKX1jP7r9PKthyPD13Wu
+        aacmF446b33QnvgocYfI0uXFhXIsaPORQKm417yF7u9QZ+B4Yikn39AAON+g5+Df
+        4i/DZiK6gIRkzyf3H5mCrp1ZU8hN7aBA/HFIOgwNS55Wq0tuC1MmKqRfwcBepFVV
+        coN8F45vSqteZV2C61jN0cwqSSSfDXOX72Xf3JgkW51xejUH10RzNzz63DyaxzUW
+        1v/1H71vqLTwbmc3PxUg5KfbKIaSW7mKbj8KpU4nK2qAJUP5ixE6SEJ3ApFpB0K5
+        JkWzH+3ZNbL8/3zjmP65015olRWnhfWr5e+IFwjpNWa2APO1Zvem+DJ/tBQCxgE7
+        fdWaD4naWK1fAI+O9tHlltj+LDcUfbMxFqEgslVDpvcPJO2gQgZfAgMBAAGjUzBR
+        MB0GA1UdDgQWBBRA82o8qAXNeIPlMzg69L7KwSpIyTAfBgNVHSMEGDAWgBRA82o8
+        qAXNeIPlMzg69L7KwSpIyTAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUA
+        A4ICAQA4GloAaECDUnPsb3+Mn6euaaPvu6DCdCfhWabCo0qYMasdjDB2Y+Xj0tqF
+        sFBocKcYN+Sx0xXLGP++U6eK0eeZObc61veFbygnzZ9s5dkJv9UnuWubs7YFdZwB
+        wBjImgOcEj2wBv5CszVj1zIZeFkmqXnvdbgUQAl64XZ3eVOJHkj6wWFCA5TxS2tW
+        Kq5kkZbVQMnEF4W1ssESNSEesnOV1DQsAvwpmiZJDNSa4uuBd1Up+/IenLnKVuex
+        4dmiotoNdieb79h45ujlGva22BwRqtYAuvA1N5n6EhGxRu8Bu7EPKepsq7i/fZd7
+        F0yed9SJYzjGuS8SmGdbeG5Fzu7v11nSaNPI9ltlK5O6vK1nOSfE/kRsh3e6U14I
+        G2T/3xDJg7lSrXXUxN74qTaDDNHkC0re0EisLpoIDYGt6phDSCPAh5Nd58fuMT/f
+        w+YaYfgS09EysNAZHlhKYjGY+pFU9Krom3hsGwF+ieN/XXdcRGXYkZx4BmvW3BAF
+        HNUx0a3Xs0A0kYXFSAxVKUC67m+8dZEw6d5uQDt0kvtcDy+yk1ROCyvp0roBVQoD
+        R+ZHWRYL5eB997SdeUtYCg/Hpg2Z7dZYB29Onb39NyBeWkupsH7/qK7z4vRJ9Y73
+        jI46mi963Hf52BIhsPnXNj6ajmEZ8X/jpuuvl5NzdxqPEx+9aw==
+        -----END CERTIFICATE-----
+    steps:
+      - name: Check inputs and key
+        env:
+          K: ${{ secrets.RC_DEPLOY_KEY }}
+        run: |
+          [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [[ "$BN" =~ ^[0-9]+$ ]] || { echo "version or build number is not a number"; exit 1; }
+          [ -n "$K" ] || { echo "RC_DEPLOY_KEY missing"; exit 1; }
+          echo "::add-mask::com.peakapps.trailerwreck"
+          k="${RUNNER_TEMP:?}/k"; mkdir -p "$k"; umask 077
+          printf '%s\n' "$K" | tr -d '\r' > "$k/read"
+          echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$k/hosts"
+          export GIT_SSH_COMMAND="ssh -i '$(cygpath -u "$k/read")' -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='$(cygpath -u "$k/hosts")'"
+          if n=$(git ls-remote "$BUILDS" "refs/heads/$SRC" 2> "$RUNNER_TEMP/read.log" | wc -l); then echo "read key ok"; else echo "read key refused"; rm -rf "${RUNNER_TEMP:?}/k"; exit 1; fi
+          rm -rf "${RUNNER_TEMP:?}/k"
+          if [ "$n" = 1 ]; then echo "export branch is there"; else echo "no export branch yet"; [ "$MODE" = check ] || exit 1; fi
+          printf '%s' "$CERT" > "$RUNNER_TEMP/cert.pem"; openssl x509 -in "$RUNNER_TEMP/cert.pem" -noout -checkend 86400 > /dev/null && echo "certificate ok, $(openssl version | cut -d' ' -f1,2)"
+
+      - name: Export checkout (private, read-only deploy key, LFS)
+        if: inputs.mode == 'build'
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: dorukctnn-rgb/ropecrew-builds
+          ref: ${{ inputs.source }}
+          ssh-key: ${{ secrets.RC_DEPLOY_KEY }}
+          lfs: true
+          path: app
+          persist-credentials: false
+
+      - name: Is this the store export
+        if: inputs.mode == 'build' && inputs.source == 'trailer-android'
+        working-directory: app
+        run: |
+          python -I - <<'PY'
+          import os, pathlib, re, sys
+          t = pathlib.Path("launcher/build.gradle").read_text(encoding="utf-8")
+          def value(k):
+              m = re.search(rf"^\s*{k}\s+[\"']?([^\"'\s]+)", t, re.M); return m[1] if m else None
+          bad = [f"{k} is {value(k)}" for k, want in (("versionName", os.environ["VER"]), ("versionCode", os.environ["BN"]), ("targetSdk", "36")) if value(k) != want]
+          if value("applicationId") != "com.peakapps.trailerwreck": bad.append("another game")
+          if "player-connection" in pathlib.Path("unityLibrary/src/main/assets/bin/Data/boot.config").read_text(errors="replace"): bad.append("development build")
+          print("\n".join("STOP: " + b for b in bad) or "store export: version, number and game are right"); sys.exit(1 if bad else 0)
+          PY
+
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4
+        if: inputs.mode == 'build'
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Toolchain for the exported project (SDK 36, build tools, CMake 3.22.1, NDK r27c, JDK 17)
+        if: inputs.mode == 'build'
+        shell: pwsh
+        working-directory: app
+        run: |
+          $ErrorActionPreference = "Stop"
+          $sdkRoot = $env:ANDROID_SDK_ROOT; if (-not $sdkRoot) { $sdkRoot = $env:ANDROID_HOME }
+          $sdk = [IO.Path]::GetFullPath($sdkRoot)
+          $sm = [IO.Path]::Combine($sdk, "cmdline-tools", "latest", "bin", "sdkmanager.bat")
+          1..40 | ForEach-Object { "y" } | & $sm --licenses | Out-Null
+          & $sm --install "platforms;android-36" "build-tools;36.0.0" "cmake;3.22.1" "ndk;$env:NDK_VERSION" *> "$env:RUNNER_TEMP/sdk.log"
+          if ($LASTEXITCODE -ne 0) { throw "sdkmanager failed: $LASTEXITCODE" }
+          $ndk = [IO.Path]::Combine($sdk, "ndk", $env:NDK_VERSION)
+          if (-not (Test-Path "$ndk/source.properties")) { throw "NDK $env:NDK_VERSION did not install" }
+          $s = $sdk.Replace("\", "/"); $n = $ndk.Replace("\", "/"); $j = $env:JAVA_HOME.Replace("\", "/")
+          Set-Content -Path local.properties -Value "sdk.dir=$s" -Encoding ascii
+          $gp = Get-Content gradle.properties | Where-Object { $_ -notmatch '^unity\.(androidSdkPath|androidNdkPath|jdkPath)=' }
+          $gp += "unity.androidSdkPath=$s"; $gp += "unity.androidNdkPath=$n"; $gp += "unity.jdkPath=$j"
+          Set-Content -Path gradle.properties -Value $gp -Encoding ascii
+          # the NDK location Unity wrote on the developer PC must resolve to the runner's NDK
+          foreach ($f in "launcher/build.gradle", "unityLibrary/build.gradle") {
+            $m = [regex]::Match((Get-Content $f -Raw), 'ndkPath\s+"([^"]+)"')
+            if (-not $m.Success) { continue }
+            $want = [IO.Path]::GetFullPath($m.Groups[1].Value)
+            if (Test-Path "$want/source.properties") { continue }
+            if (Test-Path $want) { throw "a folder without an NDK is already at the export's NDK path" }
+            New-Item -ItemType Directory -Force -Path ([IO.Path]::GetDirectoryName($want)) | Out-Null
+            New-Item -ItemType Junction -Path $want -Target $ndk | Out-Null
+          }
+          if (-not (Test-Path "unityLibrary/src/main/Il2CppOutputProject/IL2CPP/build/deploy/il2cpp.exe")) { throw "il2cpp.exe is not in the export" }
+          Write-Host "toolchain ready"
+
+      - name: Build the bundle (IL2CPP C++ compile, both processors)
+        if: inputs.mode == 'build'
+        working-directory: app
+        run: |
+          if cmd //c "gradlew.bat --no-daemon --console=plain :launcher:bundleRelease" > "$RUNNER_TEMP/gradle.log" 2>&1; then echo "built"
+          else echo "gradle failed; its log goes out encrypted"; exit 1; fi
+
+      - name: Pack and encrypt the bundle
+        if: inputs.mode == 'build'
+        working-directory: app
+        run: |
+          mkdir -p "$RUNNER_TEMP/pack" "$RUNNER_TEMP/send"
+          python -I - "$RUNNER_TEMP/pack/paket.zip" <<'PY'
+          import glob, hashlib, json, os, pathlib, shutil, subprocess, sys, zipfile
+          aab = glob.glob("launcher/build/outputs/bundle/release/*.aab")
+          if len(aab) != 1: sys.exit(f"{len(aab)} bundles, expected one")
+          names = set(zipfile.ZipFile(aab[0]).namelist())
+          for abi in ("arm64-v8a", "armeabi-v7a"):
+              if f"base/lib/{abi}/libil2cpp.so" not in names: sys.exit("no libil2cpp.so for " + abi)
+          if pathlib.Path("unityLibrary/symbols").is_dir(): shutil.make_archive("symbols", "zip", "unityLibrary/symbols")
+          files = []
+          with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_STORED) as z:
+              for src, name in ((aab[0], "TrailerWreck.aab"), ("symbols.zip", "symbols.zip")):
+                  if not pathlib.Path(src).is_file(): continue
+                  with open(src, "rb") as f: digest = hashlib.file_digest(f, "sha256").hexdigest()
+                  files.append({"name": name, "bytes": os.path.getsize(src), "sha256": digest}); z.write(src, name)
+                  print(name, round(os.path.getsize(src) / 1e6, 1), "MB")
+              note = {"version": os.environ["VER"], "buildNumber": int(os.environ["BN"]), "source": os.environ["SRC"], "run": os.environ["GITHUB_RUN_ID"],
+                      "exportCommit": subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip(), "files": files}
+              z.writestr("kunye.json", json.dumps(note, indent=1))
+          PY
+          openssl cms -encrypt -binary -stream -aes-256-cbc -outform DER -in "$RUNNER_TEMP/pack/paket.zip" -out "$RUNNER_TEMP/send/paket.cms" -recip "$RUNNER_TEMP/cert.pem" -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256 2> "$RUNNER_TEMP/cms.log"
+          rm -rf "${RUNNER_TEMP:?}/pack"
+
+      # Only a file that begins as CMS enveloped data may go up (30 80, then OID 1.2.840.113549.1.7.3).
+      - name: Is it really encrypted
+        if: inputs.mode == 'build'
+        run: |
+          [ "$(ls -A "$RUNNER_TEMP/send")" = paket.cms ] || { echo "unexpected files, nothing goes up"; exit 1; }
+          [ "$(head -c 13 "$RUNNER_TEMP/send/paket.cms" | od -An -tx1 | tr -d ' \n')" = 308006092a864886f70d010703 ] || { echo "not encrypted, nothing goes up"; exit 1; }
+          echo "encrypted, $(du -m "$RUNNER_TEMP/send/paket.cms" | cut -f1) MB"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: inputs.mode == 'build'
+        with:
+          name: paket-sifreli
+          path: ${{ runner.temp }}/send/paket.cms
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Encrypt the log of a failure
+        id: gunluk
+        if: failure() && inputs.mode == 'build'
+        run: |
+          [ -f "$RUNNER_TEMP/cert.pem" ] || exit 0
+          mkdir -p "$RUNNER_TEMP/logs"; cp "$RUNNER_TEMP"/*.log "$RUNNER_TEMP/logs/" 2>/dev/null || exit 0
+          python -I -c "import shutil, sys; shutil.make_archive(sys.argv[1], 'zip', sys.argv[2])" "$RUNNER_TEMP/gunluk" "$RUNNER_TEMP/logs"
+          openssl cms -encrypt -binary -stream -aes-256-cbc -outform DER -in "$RUNNER_TEMP/gunluk.zip" -out "$RUNNER_TEMP/gunluk.cms" -recip "$RUNNER_TEMP/cert.pem" -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256 2> /dev/null
+          [ "$(head -c 13 "$RUNNER_TEMP/gunluk.cms" | od -An -tx1 | tr -d ' \n')" = 308006092a864886f70d010703 ] && echo "ready=yes" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure() && steps.gunluk.outputs.ready == 'yes'
+        with:
+          name: gunluk-sifreli
+          path: ${{ runner.temp }}/gunluk.cms
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Clean up
+        if: always()
+        run: |
+          rm -rf "${RUNNER_TEMP:?}/k" "${RUNNER_TEMP:?}/pack" "${RUNNER_TEMP:?}/send" "${RUNNER_TEMP:?}/logs" ./app
+          rm -f "${RUNNER_TEMP:?}"/*.log "${RUNNER_TEMP:?}/gunluk.zip" "${RUNNER_TEMP:?}/gunluk.cms" "${RUNNER_TEMP:?}/cert.pem"
+          echo "cleaned"
