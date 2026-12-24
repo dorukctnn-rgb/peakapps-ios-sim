@@ -120,18 +120,25 @@ jobs:
           /usr/libexec/PlistBuddy -c "Add :ITSAppUsesNonExemptEncryption bool false" Info.plist || /usr/libexec/PlistBuddy -c "Set :ITSAppUsesNonExemptEncryption false" Info.plist
           echo "build $BN, ITSAppUsesNonExemptEncryption=false"
 
-      # Our own .mm files are compiled alone first: a mistake there shows up in one minute instead of after ten. Messages carry file names only.
+      # Every .mm file is compiled alone first with the project's own flags: a mistake shows its name and message within a minute. It only reports; the build below decides.
       - name: Native files check
         if: inputs.mode != 'check'
+        continue-on-error: true
         working-directory: app
         run: |
-          SDK=$(xcrun --sdk iphoneos --show-sdk-path); bad=0
-          PCH=$(find Classes -maxdepth 1 -name '*.pch' | head -1)
-          while IFS= read -r f; do
-            if xcrun clang -x objective-c++ -std=gnu++17 -fobjc-arc -fsyntax-only -arch arm64 -miphoneos-version-min=15.0 -isysroot "$SDK" ${PCH:+-include "$PCH"} -I. -IClasses -IClasses/Native -ILibraries -DINIT_SCRIPTING_BACKEND=1 -DRUNTIME_IL2CPP=1 "$f" > "$RUNNER_TEMP/mm.log" 2>&1; then echo "ok: $(basename "$f")"
-            else echo "BROKEN: $(basename "$f")"; grep -E 'error:' "$RUNNER_TEMP/mm.log" | sed -E 's#^.*/##; s/[A-Za-z0-9+\/=_-]{40,}/[long]/g' | cut -c1-240 | head -8 || true; bad=1; fi
-          done < <(find Libraries -name '*.mm')
-          exit $bad
+          export SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          export DEFS="$(grep -oE '\-DUNITY_VERSION_[A-Z]+=[0-9]+' Unity-iPhone.xcodeproj/project.pbxproj | sort -u | tr '\n' ' ')"
+          export INCS="$(find Classes -type d ! -name '* *' | sed 's/^/-I/' | tr '\n' ' ') -I. -IFrameworks/UnityRuntime.framework/Headers -IIl2CppOutputProject/IL2CPP/libil2cpp -IIl2CppOutputProject/IL2CPP/libil2cpp/pch -IIl2CppOutputProject/IL2CPP/external/baselib/Include -IIl2CppOutputProject/IL2CPP/external/baselib/Platforms/IOS/Include"
+          one() {
+            l=$(mktemp)
+            if xcrun clang -x objective-c++ -std=gnu++17 -fobjc-arc -fmodules -fsyntax-only -arch arm64 -miphoneos-version-min=15.0 -isysroot "$SDK" $DEFS $INCS -include Classes/Prefix.pch "$1" > "$l" 2>&1; then echo "ok: $(basename "$1")"
+            else printf '%s\n' "BROKEN: $(basename "$1")" "$(grep -E 'error:' "$l" | sed -E 's#^.*/##' | cut -c1-240 | head -5)"; fi
+          }
+          export -f one
+          find Libraries Classes -name '*.mm' -print0 | xargs -0 -n1 -P4 bash -c 'one "$0"' | sort | sed 's/^ok: /ok /' > "$RUNNER_TEMP/mm.txt" || true
+          grep -vE '^ok ' "$RUNNER_TEMP/mm.txt" || true
+          echo "$(grep -c '^ok ' "$RUNNER_TEMP/mm.txt") files compile"
+          ! grep -q '^BROKEN' "$RUNNER_TEMP/mm.txt"
 
       - name: Build ipa
         if: inputs.mode != 'check'
