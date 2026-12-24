@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: unity-ios-trailer
+  group: unity-ios-trailer-${{ inputs.runner }}
   cancel-in-progress: false
 
 jobs:
