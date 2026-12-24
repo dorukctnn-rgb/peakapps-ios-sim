@@ -1,6 +1,7 @@
 # Upgrade proof on the free macOS runner: builds two versions of a PRIVATE Expo app (old and new), installs the new one
 # over the old one without an uninstall and runs the test script of the app repo (tests_ref: kos.sh + flows).
-# Public run logs are world-readable: no app source, no built .app, no artifacts; evidence goes to the private repo.
+# Public run logs are world-readable: no app source, no artifacts. The two built simulator apps and the evidence go to
+# branches of the private repo; a version that was built once is taken from there and not built again.
 name: ustune-kur
 on:
   workflow_dispatch:
@@ -11,14 +12,72 @@ on:
       tests_ref: { description: "Branch with kos.sh and flows", required: true, default: ustune-kur }
 permissions:
   contents: read
+env:
+  CI: "1"
+  EXPO_NO_TELEMETRY: "1"
 jobs:
-  upgrade:
+  build:
     runs-on: macos-latest
-    timeout-minutes: 170
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: { v: [old, new] }
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v5
+        with: { path: sim, persist-credentials: false }
+      - name: App checkout (private)
+        env: { APP_REPO_PAT: "${{ secrets.APP_REPO_PAT }}" }
+        run: |
+          APP_REPO=$(jq -r '.inputs.app_repo // ""' "$GITHUB_EVENT_PATH")
+          for M in "$APP_REPO" "${APP_REPO##*/}" "${APP_REPO%%/*}"; do echo "::add-mask::$M"; done
+          B64=$(printf 'x-access-token:%s' "$APP_REPO_PAT" | base64 | tr -d '\n'); echo "::add-mask::$B64"
+          if [ "${{ matrix.v }}" = new ]; then REF=$(jq -r .inputs.ref_new "$GITHUB_EVENT_PATH"); else REF=$(jq -r .inputs.ref "$GITHUB_EVENT_PATH"); fi
+          BR="simapp/${REF:0:12}"
+          { echo "APP_REPO=$APP_REPO"; echo "APP_BRANCH=$BR"; } >> "$GITHUB_ENV"
+          if git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $B64" ls-remote --exit-code "https://github.com/${APP_REPO}.git" "refs/heads/$BR" > /dev/null 2>&1; then
+            echo "already built"; echo "HAVE=1" >> "$GITHUB_ENV"; exit 0
+          fi
+          jq --arg r "$REF" '.inputs.ref = $r' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/ev.json"
+          GITHUB_EVENT_PATH="$RUNNER_TEMP/ev.json" bash sim/scripts/quiet-checkout.sh app
+      - uses: actions/setup-node@v5
+        if: env.HAVE != '1'
+        with: { node-version: "22" }
+      - name: Build (Release, simulator)
+        if: env.HAVE != '1'
+        working-directory: app
+        run: |
+          fail() { grep -iE "error|ERR!|\[!\]" "$1" | cut -c1-220 | head -40; exit 1; }
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1); [ -n "$X" ] && sudo xcode-select -s "$X"; xcodebuild -version
+          npm ci --no-audit --no-fund > "$RUNNER_TEMP/npm.log" 2>&1 || fail "$RUNNER_TEMP/npm.log"
+          npx expo prebuild -p ios --no-install > "$RUNNER_TEMP/prebuild.log" 2>&1 || fail "$RUNNER_TEMP/prebuild.log"
+          if [ -d targets/watch ]; then xcrun simctl list runtimes | grep -q watchOS || xcodebuild -downloadPlatform watchOS > "$RUNNER_TEMP/rt.log" 2>&1 || true; fi
+          (cd ios && pod install > "$RUNNER_TEMP/pods.log" 2>&1) || fail "$RUNNER_TEMP/pods.log"
+          WS=$(ls -d ios/*.xcworkspace | head -1); S=$(basename "$WS" .xcworkspace); echo "::add-mask::$S"
+          set +e
+          # no -sdk: it would force a watch app onto the iPhone's SDK
+          xcodebuild -workspace "$WS" -scheme "$S" -configuration Release -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES ARCHS=arm64 build > "$RUNNER_TEMP/xcodebuild.log" 2>&1
+          RC=$?; set -e
+          grep -E "error:|BUILD (SUCCEEDED|FAILED)" "$RUNNER_TEMP/xcodebuild.log" | sed "s#$GITHUB_WORKSPACE##g" | sort -u | cut -c1-240 | head -40 || true
+          [ $RC -eq 0 ] || exit 1
+          APP=$(ls -d "$RUNNER_TEMP"/dd/Build/Products/Release-iphonesimulator/*.app | head -1); [ -d "$APP" ] || exit 1
+          mkdir -p "$RUNNER_TEMP/out"; ditto -c -k --keepParent "$APP" "$RUNNER_TEMP/app.zip"; split -b 90m "$RUNNER_TEMP/app.zip" "$RUNNER_TEMP/out/app.zip."
+          du -sh "$RUNNER_TEMP/app.zip" | cut -f1
+      - name: Built app to the private repo
+        if: env.HAVE != '1'
+        env: { APP_REPO_PAT: "${{ secrets.APP_REPO_PAT }}" }
+        run: |
+          B64=$(printf 'x-access-token:%s' "$APP_REPO_PAT" | base64 | tr -d '\n'); echo "::add-mask::$B64"
+          cd "$RUNNER_TEMP/out"; git init -q -b "$APP_BRANCH"; git add -A
+          git -c user.name="sim-runner" -c user.email="sim-runner@users.noreply.github.com" commit -q -m "Simulator app"
+          git -c http.postBuffer=209715200 -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $B64" push -q "https://github.com/${APP_REPO}.git" "HEAD:refs/heads/${APP_BRANCH}" > /dev/null 2>&1 && echo "app stored" || { echo "app push FAILED"; exit 1; }
+  upgrade:
+    needs: build
+    runs-on: macos-latest
+    timeout-minutes: 110
     defaults: { run: { shell: bash } }
     env:
-      CI: "1"
-      EXPO_NO_TELEMETRY: "1"
       MAESTRO_VERSION: "2.12.1"
       MAESTRO_CLI_NO_ANALYTICS: "1"
       MAESTRO_DRIVER_STARTUP_TIMEOUT: "240000"
@@ -26,53 +85,24 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { path: sim, persist-credentials: false }
-      - name: App checkouts (private)
+      - name: Apps and tests (private)
         env: { APP_REPO_PAT: "${{ secrets.APP_REPO_PAT }}" }
         run: |
           APP_REPO=$(jq -r '.inputs.app_repo // ""' "$GITHUB_EVENT_PATH")
           for M in "$APP_REPO" "${APP_REPO##*/}" "${APP_REPO%%/*}"; do echo "::add-mask::$M"; done
           echo "APP_REPO=$APP_REPO" >> "$GITHUB_ENV"
-          EV="$GITHUB_EVENT_PATH"
-          bash sim/scripts/quiet-checkout.sh old
-          jq '.inputs.ref = .inputs.ref_new' "$EV" > "$RUNNER_TEMP/ev1.json"; GITHUB_EVENT_PATH="$RUNNER_TEMP/ev1.json" bash sim/scripts/quiet-checkout.sh new
-          jq '.inputs.ref = .inputs.tests_ref' "$EV" > "$RUNNER_TEMP/ev2.json"; GITHUB_EVENT_PATH="$RUNNER_TEMP/ev2.json" bash sim/scripts/quiet-checkout.sh tests
-      - uses: actions/setup-node@v5
-        with: { node-version: "22" }
+          EV="$GITHUB_EVENT_PATH"; R1=$(jq -r .inputs.ref "$EV"); R2=$(jq -r .inputs.ref_new "$EV"); T=$(jq -r .inputs.tests_ref "$EV")
+          get() { jq --arg r "$1" '.inputs.ref = $r' "$EV" > "$RUNNER_TEMP/ev.json"; GITHUB_EVENT_PATH="$RUNNER_TEMP/ev.json" bash sim/scripts/quiet-checkout.sh "$2"; }
+          get "simapp/${R1:0:12}" zold; get "simapp/${R2:0:12}" znew; get "$T" tests; get "$R1" old
+          for V in old new; do cat "z$V"/app.zip.* > "$RUNNER_TEMP/$V.zip"; mkdir -p "$RUNNER_TEMP/app-$V"; ditto -x -k "$RUNNER_TEMP/$V.zip" "$RUNNER_TEMP/app-$V"; done
+          ls "$RUNNER_TEMP"/app-*/ | grep -c '\.app$'
       - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: "17" }
-      - name: Tools
+      - name: Maestro
         run: |
           X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1); [ -n "$X" ] && sudo xcode-select -s "$X"
-          xcodebuild -version
           curl -fsSL "https://get.maestro.mobile.dev" | bash > "$RUNNER_TEMP/maestro-install.log" 2>&1 || { tail -5 "$RUNNER_TEMP/maestro-install.log"; exit 1; }
           echo "$HOME/.maestro/bin" >> "$GITHUB_PATH"
-      - name: Packages (both)
-        run: |
-          (cd old && npm ci --no-audit --no-fund > "$RUNNER_TEMP/npm-old.log" 2>&1) & A=$!
-          (cd new && npm ci --no-audit --no-fund > "$RUNNER_TEMP/npm-new.log" 2>&1) & B=$!
-          wait $A || { grep -iE "error|ERR!" "$RUNNER_TEMP/npm-old.log" | cut -c1-200 | head -20; exit 1; }
-          wait $B || { grep -iE "error|ERR!" "$RUNNER_TEMP/npm-new.log" | cut -c1-200 | head -20; exit 1; }
-          echo "npm ci ok"
-      - name: Builds (Release, simulator)
-        run: |
-          fail() { grep -iE "error|ERR!|\[!\]" "$1" | cut -c1-220 | head -40; exit 1; }
-          for V in old new; do
-            T0=$(date +%s)
-            cd "$GITHUB_WORKSPACE/$V"
-            npx expo prebuild -p ios --no-install > "$RUNNER_TEMP/prebuild-$V.log" 2>&1 || fail "$RUNNER_TEMP/prebuild-$V.log"
-            (cd ios && pod install > "$RUNNER_TEMP/pods-$V.log" 2>&1) || fail "$RUNNER_TEMP/pods-$V.log"
-            WS=$(ls -d ios/*.xcworkspace | head -1); S=$(basename "$WS" .xcworkspace); echo "::add-mask::$S"
-            set +e
-            xcodebuild -workspace "$WS" -scheme "$S" -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-              -derivedDataPath "$RUNNER_TEMP/dd-$V" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES ARCHS=arm64 build > "$RUNNER_TEMP/xcodebuild-$V.log" 2>&1
-            RC=$?; set -e
-            grep -E ": error:|BUILD (SUCCEEDED|FAILED)" "$RUNNER_TEMP/xcodebuild-$V.log" | cut -c1-240 | head -40 || true
-            [ $RC -eq 0 ] || exit 1
-            APP=$(ls -d "$RUNNER_TEMP/dd-$V"/Build/Products/Release-iphonesimulator/*.app | head -1); [ -d "$APP" ] || exit 1
-            mkdir -p "$RUNNER_TEMP/app-$V"; cp -R "$APP" "$RUNNER_TEMP/app-$V/"
-            rm -rf "$RUNNER_TEMP/dd-$V"
-            echo "$V built in $(( $(date +%s) - T0 )) s"
-          done
       - name: Upgrade test
         run: |
           UDID=$(node -e '
