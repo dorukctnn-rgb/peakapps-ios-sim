@@ -1,7 +1,9 @@
-# Trailer Wreck STORE version (Unity) Android App Bundle on a FREE Windows runner of the PUBLIC repo peakapps-ios-sim.
-# Made from unity-android.yml (Puffball). Different: reads branch trailer-android and checks that it is the export of that version; there is
+# STORE version (Unity) Android App Bundle of Trailer Wreck or Puffball Panic on a FREE Windows runner of the PUBLIC repo peakapps-ios-sim.
+# The game follows from the input source: trailer-android (the default) = Trailer Wreck, puffball-android = Puffball Panic. Each game has its own
+# certificate for the way back, its own file name and its own queue; everything else is the same road.
+# Made from unity-android.yml (Puffball). Different: reads branch trailer-android (puffball-android) and checks that it is the export of that version; there is
 # no shared secret for the way back. NOTHING of the game is readable in this public repo: the log shows only sizes and step names, there is no
-# cache, and the one artifact (also the log of a failed step) is encrypted for the certificate below (CMS, AES-256, RSA-4096). Its private
+# cache, and the one artifact (also the log of a failed step) is encrypted for that game's certificate below (CMS, AES-256, RSA-4096). Its private
 # half exists only on the owner's PC. The artifact lives one day; imzala.ps1 deletes it as soon as it has it.
 # Why Windows: the Gradle export made on the owner's PC carries Unity's IL2CPP toolchain for win-x64 only.
 # No signing key ever comes here: the bundle leaves with the runner's throwaway debug signature; Tools/AndroidMagaza/imzala.ps1 in the Unity
@@ -9,6 +11,7 @@
 # workflow_dispatch only (never a pull request), owner only, secrets only in environment store-release (main only).
 # Secret: RC_DEPLOY_KEY (read-only key of the private builds repo, already there).
 # Start: gh workflow run unity-android-store.yml -R dorukctnn-rgb/peakapps-ios-sim -f version=2.0.0 -f build_number=10 -f mode=build
+#        Puffball Panic: the same with -f source=puffball-android and its own version and number (Tools/AndroidMagaza/surum.json there)
 # Try the road without a new export: -f mode=check (key only, 1 min), or -f mode=build -f source=android (an older export of the other game).
 name: unity-android-store
 
@@ -18,13 +21,13 @@ on:
       version: { description: "version the export must have (store/release.json)", required: true, default: "2.0.0" }
       build_number: { description: "version code the export must have (store/release.json)", required: true, default: "10" }
       mode: { description: "check | build", required: true, default: check, type: choice, options: [check, build] }
-      source: { description: "branch of the builds repo; android = rehearsal", required: true, default: trailer-android, type: choice, options: [trailer-android, android] }
+      source: { description: "branch of the builds repo; android = rehearsal", required: true, default: trailer-android, type: choice, options: [trailer-android, android, puffball-android] }
 
 permissions:
   contents: read
 
 concurrency:
-  group: unity-android-store
+  group: unity-android-store${{ inputs.source == 'puffball-android' && '-puffball' || '' }}
   cancel-in-progress: false
 
 jobs:
@@ -41,7 +44,7 @@ jobs:
       BN: ${{ inputs.build_number }}
       SRC: ${{ inputs.source }}
       BUILDS: git@github.com:dorukctnn-rgb/ropecrew-builds.git
-      # public half of the transfer certificate; opens nothing
+      # public halves of the transfer certificates (Trailer Wreck, Puffball Panic); they open nothing
       CERT: |
         -----BEGIN CERTIFICATE-----
         MIIFMTCCAxmgAwIBAgIUK/TaGEEkimuookKtnitKNMPYr5MwDQYJKoZIhvcNAQEL
@@ -73,6 +76,37 @@ jobs:
         R+ZHWRYL5eB997SdeUtYCg/Hpg2Z7dZYB29Onb39NyBeWkupsH7/qK7z4vRJ9Y73
         jI46mi963Hf52BIhsPnXNj6ajmEZ8X/jpuuvl5NzdxqPEx+9aw==
         -----END CERTIFICATE-----
+      CERT_PUFFBALL: |
+        -----BEGIN CERTIFICATE-----
+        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
+        -----END CERTIFICATE-----
     steps:
       - name: Check inputs and key
         env:
@@ -80,7 +114,7 @@ jobs:
         run: |
           [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [[ "$BN" =~ ^[0-9]+$ ]] || { echo "version or build number is not a number"; exit 1; }
           [ -n "$K" ] || { echo "RC_DEPLOY_KEY missing"; exit 1; }
-          echo "::add-mask::com.peakapps.trailerwreck"
+          echo "::add-mask::com.peakapps.trailerwreck"; echo "::add-mask::com.peakapps.ropecrew"
           k="${RUNNER_TEMP:?}/k"; mkdir -p "$k"; umask 077
           printf '%s\n' "$K" | tr -d '\r' > "$k/read"
           echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$k/hosts"
@@ -88,6 +122,7 @@ jobs:
           if n=$(git ls-remote "$BUILDS" "refs/heads/$SRC" 2> "$RUNNER_TEMP/read.log" | wc -l); then echo "read key ok"; else echo "read key refused"; rm -rf "${RUNNER_TEMP:?}/k"; exit 1; fi
           rm -rf "${RUNNER_TEMP:?}/k"
           if [ "$n" = 1 ]; then echo "export branch is there"; else echo "no export branch yet"; [ "$MODE" = check ] || exit 1; fi
+          if [ "$SRC" = puffball-android ]; then CERT=$CERT_PUFFBALL; fi
           printf '%s' "$CERT" > "$RUNNER_TEMP/cert.pem"; openssl x509 -in "$RUNNER_TEMP/cert.pem" -noout -checkend 86400 > /dev/null && echo "certificate ok, $(openssl version | cut -d' ' -f1,2)"
 
       - name: Export checkout (private, read-only deploy key, LFS)
@@ -102,7 +137,7 @@ jobs:
           persist-credentials: false
 
       - name: Is this the store export
-        if: inputs.mode == 'build' && inputs.source == 'trailer-android'
+        if: inputs.mode == 'build' && inputs.source != 'android'
         working-directory: app
         run: |
           python -I - <<'PY'
@@ -111,7 +146,8 @@ jobs:
           def value(k):
               m = re.search(rf"^\s*{k}\s+[\"']?([^\"'\s]+)", t, re.M); return m[1] if m else None
           bad = [f"{k} is {value(k)}" for k, want in (("versionName", os.environ["VER"]), ("versionCode", os.environ["BN"]), ("targetSdk", "36")) if value(k) != want]
-          if value("applicationId") != "com.peakapps.trailerwreck": bad.append("another game")
+          app = "com.peakapps.ropecrew" if os.environ["SRC"] == "puffball-android" else "com.peakapps.trailerwreck"
+          if value("applicationId") != app: bad.append("another game")
           if "player-connection" in pathlib.Path("unityLibrary/src/main/assets/bin/Data/boot.config").read_text(errors="replace"): bad.append("development build")
           print("\n".join("STOP: " + b for b in bad) or "store export: version, number and game are right"); sys.exit(1 if bad else 0)
           PY
@@ -174,9 +210,10 @@ jobs:
           for abi in ("arm64-v8a", "armeabi-v7a"):
               if f"base/lib/{abi}/libil2cpp.so" not in names: sys.exit("no libil2cpp.so for " + abi)
           if pathlib.Path("unityLibrary/symbols").is_dir(): shutil.make_archive("symbols", "zip", "unityLibrary/symbols")
+          bundle = "PuffballPanic.aab" if os.environ["SRC"] == "puffball-android" else "TrailerWreck.aab"
           files = []
           with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_STORED) as z:
-              for src, name in ((aab[0], "TrailerWreck.aab"), ("symbols.zip", "symbols.zip")):
+              for src, name in ((aab[0], bundle), ("symbols.zip", "symbols.zip")):
                   if not pathlib.Path(src).is_file(): continue
                   with open(src, "rb") as f: digest = hashlib.file_digest(f, "sha256").hexdigest()
                   files.append({"name": name, "bytes": os.path.getsize(src), "sha256": digest}); z.write(src, name)
