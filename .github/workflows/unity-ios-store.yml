@@ -1,0 +1,222 @@
+# Trailer Wreck STORE version (Unity) iOS -> signed ipa -> App Store Connect, on a FREE macOS runner of the PUBLIC repo peakapps-ios-sim.
+# Made from unity-ios-trailer.yml (24 Dec 18:00). Different: reads branch trailer-store, refuses anything that is not the store export
+# (version, number, closed test log), never changes the build number, and looks into the finished ipa before it goes up.
+# Uploading is NOT submitting: the build waits in App Store Connect (TestFlight internal) until somebody submits it by hand.
+# Same safety rules as store-build.yml: workflow_dispatch only, owner only, secrets only in environment store-release (main only),
+# every heavy command logs to $RUNNER_TEMP through scripts/safe-run.sh, no artifacts, no cache, cleanup at the end.
+# Input: the Xcode export on branch trailer-store of the private builds repo (Tools/IosMagaza/magaza.ps1 -Gonder), read with a read-only deploy key.
+# Secrets: the same five as unity-ios-trailer.yml (RC_DEPLOY_KEY, RC_ASC_KEY_ID, RC_ASC_ISSUER_ID, RC_ASC_P8, RC_CERT_KEY).
+# Start: gh workflow run unity-ios-store.yml -R dorukctnn-rgb/peakapps-ios-sim -f version=2.0.0 -f build_number=10 -f mode=build
+name: unity-ios-store
+
+on:
+  workflow_dispatch:
+    inputs:
+      version: { description: "version the export must have (store/release.json)", required: true, default: "2.0.0" }
+      build_number: { description: "build number the export must have (store/release.json)", required: true, default: "10" }
+      mode: { description: "check | build | upload", required: true, default: check, type: choice, options: [check, build, upload] }
+      runner: { description: "runner image", required: true, default: macos-26, type: choice, options: [macos-26, macos-15, ubuntu-latest] } # ubuntu-latest: only for mode=check (keys and secrets; Mac queues can be long)
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unity-ios-store-${{ inputs.runner }}
+  cancel-in-progress: false
+
+jobs:
+  ios:
+    if: github.actor == github.repository_owner
+    runs-on: ${{ inputs.runner || 'macos-26' }}
+    environment: store-release
+    timeout-minutes: 150
+    defaults: { run: { shell: bash } }
+    env:
+      MODE: ${{ inputs.mode }}
+      BN: ${{ inputs.build_number }}
+      VER: ${{ inputs.version }}
+    steps:
+      - name: Check inputs and secrets
+        env:
+          K: ${{ secrets.RC_DEPLOY_KEY }}
+          A: ${{ secrets.RC_ASC_P8 }}
+          C: ${{ secrets.RC_CERT_KEY }}
+        run: |
+          [[ "$BN" =~ ^[0-9]+$ ]] || { echo "build_number must be digits"; exit 1; }
+          [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [ "$VER" != 1.0.0 ] || { echo "version must be the store version (1.0.0 is the trial)"; exit 1; }
+          if [ "$MODE" != check ] && [ "$(uname)" != Darwin ]; then echo "build and upload need a macOS runner"; exit 1; fi
+          [ -n "$K" ] || { echo "RC_DEPLOY_KEY missing"; exit 1; }
+          if [ "$MODE" != check ]; then [ -n "$A" ] && [ -n "$C" ] || { echo "signing secrets missing"; exit 1; }; fi
+          echo "::add-mask::com.peakapps.trailerking"
+          echo "secrets present"
+
+      - name: Harness checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { path: harness, persist-credentials: false }
+
+      # check mode runs before the first export exists: a missing branch is reported, not fatal
+      - name: Export checkout (private, read-only deploy key, LFS)
+        id: export
+        continue-on-error: ${{ inputs.mode == 'check' }}
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: dorukctnn-rgb/ropecrew-builds
+          ref: trailer-store
+          ssh-key: ${{ secrets.RC_DEPLOY_KEY }}
+          lfs: true
+          path: app
+          persist-credentials: false
+
+      - name: Xcode and tools
+        run: |
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1 || true)
+          if [ -n "$X" ]; then sudo xcode-select -s "$X"; fi
+          if [ "$(uname)" = Darwin ]; then xcodebuild -version | sed -n 1p; else echo "no Xcode on this runner"; fi
+          bash harness/scripts/safe-run.sh "$RUNNER_TEMP/pip.log" python3 -m pip install --break-system-packages "codemagic-cli-tools==0.61.*"
+          df -h "$GITHUB_WORKSPACE" | tail -1 | awk '{print "free " $4}'
+          if [ -d app/Unity-iPhone.xcodeproj ]; then echo "export present ($(du -sh app | cut -f1))"
+          elif [ "$MODE" = check ]; then echo "export not pushed yet"
+          else echo "export missing"; exit 1; fi
+
+      # The export itself says what it is. A trial build, an open test log or a wrong number stops here, before any key is used.
+      - name: Is this the store export
+        if: inputs.mode != 'check'
+        working-directory: app
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, plistlib, re, sys
+          bad = []
+          info = plistlib.loads(pathlib.Path("Info.plist").read_bytes())
+          if info.get("CFBundleShortVersionString") != os.environ["VER"]: bad.append("version is " + str(info.get("CFBundleShortVersionString")))
+          if info.get("CFBundleVersion") != os.environ["BN"]: bad.append("build number is " + str(info.get("CFBundleVersion")))
+          logs = list(pathlib.Path(".").rglob("PeakPhoneLog.mm"))
+          text = logs[0].read_text(encoding="utf-8", errors="replace") if len(logs) == 1 else ""
+          if not re.search(r"int PeakLog_TestFlight\(void\)\s*\{ return 0; \}", text) or 'isEqualToString:@"sandboxReceipt"' in text: bad.append("the test log is not closed")
+          boot = pathlib.Path("Data/boot.config").read_text(errors="replace")
+          if "player-connection" in boot or "wait-for-native-debugger=1" in boot: bad.append("development build")
+          print("\n".join("STOP: " + b for b in bad) or "store export: version, number and closed test log are right")
+          sys.exit(1 if bad else 0)
+          PY
+
+      # Read-only questions to App Store Connect; only counts reach the public log.
+      - name: Key check (read-only)
+        if: inputs.mode == 'check'
+        env:
+          APP_STORE_CONNECT_KEY_IDENTIFIER: ${{ secrets.RC_ASC_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.RC_ASC_ISSUER_ID }}
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.RC_ASC_P8 }}
+        run: |
+          ID=com.peakapps.trailerking
+          ask() { # <label> <command...>: prints "<label>: <number of records>"
+            local label="$1" f="$RUNNER_TEMP/ask.json"; shift
+            if app-store-connect "$@" --json > "$f" 2> "$RUNNER_TEMP/ask.log"; then
+              echo "$label: $(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(len(d) if isinstance(d,list) else 1)' "$f" 2>/dev/null || echo 'unreadable answer')"
+            else
+              echo "$label: REFUSED ($(grep -oE '\b(401|403|404|409)\b' "$RUNNER_TEMP/ask.log" | head -1))"; bad=1
+            fi
+          }
+          bad=0
+          ask "bundle id visible" bundle-ids list --bundle-id-identifier "$ID" --strict-match-identifier
+          ask "app record visible" apps list --bundle-id-identifier "$ID" --strict-match-identifier
+          ask "distribution certificates visible" certificates list --type DISTRIBUTION
+          ask "store profiles visible" profiles list --type IOS_APP_STORE
+          rm -f "$RUNNER_TEMP/ask.json" "$RUNNER_TEMP/ask.log"
+          exit $bad
+
+      - name: Signing files (App Store profile, created if missing)
+        if: inputs.mode != 'check'
+        working-directory: app
+        env:
+          APP_STORE_CONNECT_KEY_IDENTIFIER: ${{ secrets.RC_ASC_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.RC_ASC_ISSUER_ID }}
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.RC_ASC_P8 }}
+          CERTIFICATE_PRIVATE_KEY: ${{ secrets.RC_CERT_KEY }}
+        run: |
+          bash ../harness/scripts/safe-run.sh "$RUNNER_TEMP/kc.log" keychain initialize
+          bash ../harness/scripts/safe-run.sh "$RUNNER_TEMP/sign.log" app-store-connect fetch-signing-files com.peakapps.trailerking --type IOS_APP_STORE --create
+          bash ../harness/scripts/safe-run.sh "$RUNNER_TEMP/kc2.log" keychain add-certificates
+          bash ../harness/scripts/safe-run.sh "$RUNNER_TEMP/prof.log" xcode-project use-profiles
+
+      - name: Export compliance
+        if: inputs.mode != 'check'
+        working-directory: app
+        run: |
+          /usr/libexec/PlistBuddy -c "Add :ITSAppUsesNonExemptEncryption bool false" Info.plist || /usr/libexec/PlistBuddy -c "Set :ITSAppUsesNonExemptEncryption false" Info.plist
+          echo "$VER ($BN), ITSAppUsesNonExemptEncryption=false"
+
+      # Every .mm file is compiled alone first with the project's own flags: a mistake shows its name and message within a minute. It only reports; the build below decides.
+      - name: Native files check
+        if: inputs.mode != 'check'
+        continue-on-error: true
+        working-directory: app
+        run: |
+          export SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          export DEFS="$(grep -oE '\-DUNITY_VERSION_[A-Z]+=[0-9]+' Unity-iPhone.xcodeproj/project.pbxproj | sort -u | tr '\n' ' ')"
+          export INCS="$(find Classes -type d ! -name '* *' | sed 's/^/-I/' | tr '\n' ' ') -I. -IFrameworks/UnityRuntime.framework/Headers -IIl2CppOutputProject/IL2CPP/libil2cpp -IIl2CppOutputProject/IL2CPP/libil2cpp/pch -IIl2CppOutputProject/IL2CPP/external/baselib/Include -IIl2CppOutputProject/IL2CPP/external/baselib/Platforms/IOS/Include"
+          one() {
+            l=$(mktemp)
+            if xcrun clang -x objective-c++ -std=gnu++17 -fobjc-arc -fmodules -fsyntax-only -arch arm64 -miphoneos-version-min=15.0 -isysroot "$SDK" $DEFS $INCS -include Classes/Prefix.pch "$1" > "$l" 2>&1; then echo "ok: $(basename "$1")"
+            else printf '%s\n' "BROKEN: $(basename "$1")" "$(grep -E 'error:' "$l" | sed -E 's#^.*/##' | cut -c1-240 | head -5)"; fi
+          }
+          export -f one
+          find Libraries Classes -name '*.mm' -print0 | xargs -0 -n1 -P4 bash -c 'one "$0"' | sort | sed 's/^ok: /ok /' > "$RUNNER_TEMP/mm.txt" || true
+          grep -vE '^ok ' "$RUNNER_TEMP/mm.txt" || true
+          echo "$(grep -c '^ok ' "$RUNNER_TEMP/mm.txt") files compile"
+          ! grep -q '^BROKEN' "$RUNNER_TEMP/mm.txt"
+
+      - name: Build ipa
+        if: inputs.mode != 'check'
+        working-directory: app
+        run: |
+          if [ -f Podfile ] && grep -q "^ *pod '" Podfile; then bash ../harness/scripts/safe-run.sh "$RUNNER_TEMP/pod.log" pod install; fi  # Unity writes an empty Podfile; the store library comes as a Swift package
+          if [ -d Unity-iPhone.xcworkspace ]; then W="--workspace Unity-iPhone.xcworkspace"; else W="--project Unity-iPhone.xcodeproj"; fi
+          bash ../harness/scripts/safe-run.sh "$RUNNER_TEMP/build.log" xcode-project build-ipa $W --scheme Unity-iPhone --ipa-directory "$RUNNER_TEMP/out"
+          ls "$RUNNER_TEMP"/out/*.ipa >/dev/null && echo "ipa $(du -m "$RUNNER_TEMP"/out/*.ipa | cut -f1) MB (stays on this runner)"
+
+      # xcodebuild's own log is only on the runner; of it only the compiler's error lines are shown, without paths.
+      - name: Why the build failed
+        if: failure() && inputs.mode != 'check'
+        run: |
+          for l in /tmp/xcodebuild_logs/*.log "${TMPDIR:-/tmp}"/xcodebuild_logs/*.log "$RUNNER_TEMP/build.log"; do
+            [ -f "$l" ] || continue
+            echo "== $(basename "$l") ($(wc -l < "$l" | tr -d ' ') lines)"
+            grep -E '(: (fatal )?error: |^(clang|ld|error|swift[a-z-]*): |Killed|No space left|unable to execute command|LLVM ERROR|^(CompileC|SwiftCompile|Ld|PhaseScriptExecution) .*failed)' "$l" \
+              | grep -viE 'PRIVATE|password|token|secret|\.p8|\.p12|keychain|mobileprovision|certificate|Authorization|apiKey' \
+              | sed -E 's#/[^ :]*/([^/ :]+)#\1#g; s/[A-Za-z0-9+\/=_-]{60,}/[long]/g' | sort -u | cut -c1-300 | head -40 || true
+          done
+          df -h "$GITHUB_WORKSPACE" | tail -1 | awk '{print "free now " $4}'
+
+      # What would be uploaded: identity, version, number, distribution profile.
+      - name: Look into the ipa
+        if: inputs.mode != 'check'
+        run: |
+          python3 - "$(ls "$RUNNER_TEMP"/out/*.ipa | head -1)" <<'PY'
+          import os, plistlib, sys, zipfile
+          z = zipfile.ZipFile(sys.argv[1]); names = z.namelist(); bad = []
+          at = next(n for n in names if n.startswith("Payload/") and n.count("/") == 2 and n.endswith("/Info.plist")); base = at.rsplit("/", 1)[0] + "/"
+          info = plistlib.loads(z.read(at))
+          for key, want in (("CFBundleIdentifier", "com.peakapps.trailerking"), ("CFBundleShortVersionString", os.environ["VER"]), ("CFBundleVersion", os.environ["BN"]), ("ITSAppUsesNonExemptEncryption", False)):
+              if info.get(key) != want: bad.append(key + " is wrong")
+          raw = z.read(base + "embedded.mobileprovision"); profile = plistlib.loads(raw[raw.index(b"<?xml"):raw.index(b"</plist>") + 8])
+          if profile["Entitlements"].get("get-task-allow") or "ProvisionedDevices" in profile: bad.append("not an App Store profile")
+          if not any(n.endswith("UnityFramework.framework/UnityFramework") for n in names): bad.append("UnityFramework missing")
+          print("\n".join("STOP: " + b for b in bad) or "ipa is the store version, " + str(sum(i.compress_size for i in z.infolist() if i.filename.startswith("Payload/")) >> 20) + " MB packed")
+          sys.exit(1 if bad else 0)
+          PY
+
+      - name: Upload to App Store Connect (no submission)
+        if: inputs.mode == 'upload'
+        env:
+          APP_STORE_CONNECT_KEY_IDENTIFIER: ${{ secrets.RC_ASC_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.RC_ASC_ISSUER_ID }}
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.RC_ASC_P8 }}
+        run: |
+          bash harness/scripts/safe-run.sh "$RUNNER_TEMP/publish.log" app-store-connect publish --path "$(ls "$RUNNER_TEMP"/out/*.ipa | head -1)"
+          echo "uploaded; processing follows in App Store Connect. Nothing was submitted for review."
+
+      - name: Clean up
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/out" "$RUNNER_TEMP"/*.log "$HOME/Library/MobileDevice/Provisioning Profiles" app
+          security list-keychains -d user | grep -v login | xargs -I{} security delete-keychain {} 2>/dev/null || true
+          echo "cleaned"
