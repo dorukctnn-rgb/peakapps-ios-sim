@@ -1,4 +1,4 @@
-# Free iOS update package for PRIVATE Expo apps: `expo export --platform ios` of one commit on a standard Linux runner of this PUBLIC repo,
+# Free iOS or Android update package for PRIVATE Expo apps: `expo export` of one commit (platform input, ios unless given) on a standard Linux runner of this PUBLIC repo,
 # so the desk computer does not need its memory for it. Nothing is published to anybody: the package goes to a temporary branch of the
 # private app repo, the caller downloads it, checks it and deletes the branch.
 #
@@ -27,6 +27,10 @@ on:
         description: "Config plugins left out of app.json for the export (comma), or empty"
         required: false
         default: ""
+      platform:
+        description: "ios or android"
+        required: false
+        default: ios
 
 permissions:
   contents: read
@@ -64,6 +68,9 @@ jobs:
           [[ "$REF" =~ ^[0-9a-f]{40}$ ]] || { echo "ref must be a full 40-character commit SHA"; exit 1; }
           [[ "$TAG" =~ ^[a-z0-9]{6,16}$ ]] || { echo "tag must be 6-16 of a-z0-9"; exit 1; }
           [[ "$(inp drop_plugins)" =~ ^[A-Za-z0-9@/_.,-]*$ ]] || { echo "drop_plugins must be package names"; exit 1; }
+          PLATFORM=$(inp platform); PLATFORM=${PLATFORM:-ios}
+          [[ "$PLATFORM" == ios || "$PLATFORM" == android ]] || { echo "platform must be ios or android"; exit 1; }
+          echo "PLATFORM=$PLATFORM" >> "$GITHUB_ENV"
           echo "APP_REPO=$APP_REPO" >> "$GITHUB_ENV"
           echo "inputs ok, secret present"
 
@@ -87,7 +94,7 @@ jobs:
         working-directory: app
         run: npm ci --no-audit --no-fund > "$RUNNER_TEMP/npm.log" 2>&1 && echo "packages installed" || { echo "npm ci failed"; exit 1; }
 
-      - name: iOS export
+      - name: Export
         working-directory: app
         run: |
           [ -z "$(ls -a | grep '^\.env')" ] || { echo "there is an .env file in the commit"; exit 1; }
@@ -99,10 +106,10 @@ jobs:
             e.plugins = (e.plugins ?? []).filter((p) => !drop.includes(Array.isArray(p) ? p[0] : p));
             if (e.plugins.length !== n - drop.length) { console.log("a plugin to leave out was not found"); process.exit(1); }
             writeFileSync("app.json", JSON.stringify(o, null, 2));'
-          npx expo export --platform ios --output-dir dist --dump-assetmap --dump-sourcemap --clear > "$RUNNER_TEMP/export.log" 2>&1 || { echo "export failed"; exit 1; }
+          npx expo export --platform "$PLATFORM" --output-dir dist --dump-assetmap --dump-sourcemap --clear > "$RUNNER_TEMP/export.log" 2>&1 || { echo "export failed"; exit 1; }
           [ -f dist/metadata.json ] && [ -f dist/assetmap.json ] || { echo "export has no metadata"; exit 1; }
           printf '%s\n' "$REF" > dist/COMMIT
-          echo "export ready: $(jq '.fileMetadata.ios.assets | length' dist/metadata.json) files"
+          echo "export ready: $(jq --arg p "$PLATFORM" '.fileMetadata[$p].assets | length' dist/metadata.json) files"
 
       - name: Hand the package to the private repo
         env:
@@ -116,7 +123,7 @@ jobs:
           (cd "$P" && cat paket.tgz.* | sha256sum | cut -d' ' -f1 > SHA256)
           SIZE=$(du -sm "$P" | cut -f1)
           cd "$P" && git init -q -b paket . > /dev/null 2>&1 && git add -A
-          git -c user.name="web-runner" -c user.email="web-runner@users.noreply.github.com" commit -q -m "iOS update package: run ${GITHUB_RUN_ID}, app ${REF:0:7}"
+          git -c user.name="web-runner" -c user.email="web-runner@users.noreply.github.com" commit -q -m "Update package (${PLATFORM}): run ${GITHUB_RUN_ID}, app ${REF:0:7}"
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $B64" push -q "https://github.com/${APP_REPO}.git" "HEAD:refs/heads/olcum/ota-${TAG}" > /dev/null 2>&1 || { echo "package push FAILED"; exit 1; }
           echo "package handed over (${SIZE} MB)"
 
