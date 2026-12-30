@@ -33,7 +33,7 @@ echo "update over the old build: running $([ -n "$(adb shell pidof "$pkg")" ] &&
 
 for mode in no yes; do
   adb shell cmd uimode night "$mode" > /dev/null 2>&1
-  for start in 1 2; do
+  for start in 1 2 3 4 5 6; do # six films each: the opening picture coming back shows only in some starts
     adb shell am force-stop "$pkg"; adb shell input keyevent 3; sleep 3
     adb shell screenrecord --time-limit 8 --bit-rate 8000000 /sdcard/open.mp4 > /dev/null 2>&1 &
     sleep 1.5
@@ -41,8 +41,8 @@ for mode in no yes; do
     wait
     sleep 1
     adb pull /sdcard/open.mp4 "$RUNNER_TEMP/open.mp4" > /dev/null 2>&1
+    ffmpeg -loglevel error -y -i "$RUNNER_TEMP/open.mp4" -vf "trim=start=1.5,setpts=PTS-STARTPTS,fps=10,scale=216:-1,tile=10x7" -frames:v 1 "$out/opening/night-$mode-$start.png" < /dev/null 2>/dev/null
   done
-  ffmpeg -loglevel error -y -i "$RUNNER_TEMP/open.mp4" -vf "fps=5,scale=270:-1,tile=10x4" -frames:v 1 "$out/opening/night-$mode.png" < /dev/null 2>/dev/null
 done
 adb shell cmd uimode night no > /dev/null 2>&1
 echo "opening frames: $(ls "$out/opening" | wc -l)"
