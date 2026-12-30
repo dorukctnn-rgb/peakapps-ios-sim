@@ -284,6 +284,16 @@ def run(step):
         check(len(found) >= args[0] if args[0] else not found, f"at least {args[0]} reminders planned" if args[0] else "no reminder planned", f"{args[1]}: {len(found)}")
     elif op == "ring":
         ring(args[0], args[1])
+    elif op == "days":
+        # the app stays in memory while days go by: home screen, the clock goes on, back to the app (it is not started anew)
+        was = c.adb(f"shell pidof {pkg}").strip()
+        c.adb("shell input keyevent 3")
+        time.sleep(3)
+        set_clock(device_ms("now") + args[0] * 86_400_000)
+        time.sleep(45)
+        c.adb(f"shell monkey -p {pkg} -c android.intent.category.LAUNCHER 1")
+        time.sleep(6)
+        check(was and was == c.adb(f"shell pidof {pkg}").strip(), f"{args[0]} day(s) later the same app is still running", c.adb("shell date").strip())
     elif op == "wait":
         time.sleep(float(args[0]))
     else:
@@ -309,7 +319,7 @@ def main():
                 c.launch(pkg)
     finally:
         airplane(False)
-        if any(s[0] == "ring" for s in steps):
+        if any(s[0] in ("ring", "days") for s in steps):
             set_clock(int(time.time() * 1000))
             c.adb("shell settings put global auto_time 1")
         fatal, js, anr, _iap, full = c.logcat_errors()
