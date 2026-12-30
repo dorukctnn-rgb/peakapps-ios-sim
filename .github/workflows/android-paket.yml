@@ -258,6 +258,13 @@ jobs:
               s = r["stats"]
               print(f"{name}: {s['crashes']} crash(es), {s['jsErrors']} JS error block(s), {len(r.get('anr', []))} ANR line(s), {s['screens']} screens")
               bad += s["crashes"]
+          # a crash during the scripted checks counts too (30 Dec 2026: one stood only in lock/report.json)
+          for name in ("lock", "notify"):
+              p = os.path.join(sys.argv[1], name, "report.json")
+              if os.path.exists(p):
+                  r = json.load(open(p, encoding="utf-8"))
+                  print(f"{name} check: {r['pass']} pass, {r['fail']} fail, {r['fatal']} fatal line(s)")
+                  bad += 1 if r["fatal"] else 0
           if os.environ.get("UNIT_RC", "0") != "0":
               print("types or unit tests failed")
               bad += 1
