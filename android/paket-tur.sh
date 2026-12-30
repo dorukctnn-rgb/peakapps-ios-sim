@@ -34,6 +34,9 @@ echo "update over the old build: running $([ -n "$(adb shell pidof "$pkg")" ] &&
 for mode in no yes; do
   adb shell cmd uimode night "$mode" > /dev/null 2>&1
   for start in 1 2 3 4 5 6; do # six films each: the opening picture coming back shows only in some starts
+    # 1-3 with the phone's animations off (how the emulator runs, and what "remove animations" does), 4-6 with them on like a real phone
+    [ "$start" -le 3 ] && scale=0 || scale=1
+    for k in window_animation_scale transition_animation_scale animator_duration_scale; do adb shell settings put global $k $scale; done
     adb shell am force-stop "$pkg"; adb shell input keyevent 3; sleep 3
     adb shell screenrecord --time-limit 8 --bit-rate 8000000 /sdcard/open.mp4 > /dev/null 2>&1 &
     sleep 1.5
@@ -44,6 +47,7 @@ for mode in no yes; do
     ffmpeg -loglevel error -y -i "$RUNNER_TEMP/open.mp4" -vf "trim=start=1.5,setpts=PTS-STARTPTS,fps=10,scale=216:-1,tile=10x7" -frames:v 1 "$out/opening/night-$mode-$start.png" < /dev/null 2>/dev/null
   done
 done
+for k in window_animation_scale transition_animation_scale animator_duration_scale; do adb shell settings put global $k 0; done
 adb shell cmd uimode night no > /dev/null 2>&1
 echo "opening frames: $(ls "$out/opening" | wc -l)"
 adb uninstall "$pkg" > /dev/null 2>&1
