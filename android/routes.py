@@ -44,7 +44,8 @@ for cfg in ("app.config.ts", "app.config.js", "app.json"):
             break
 open(os.path.join(out_dir, "scheme.txt"), "w", encoding="utf-8").write(scheme)
 # optional scripted check the app repo brings along (scenario.py)
-steps = os.path.join(app_dir, "store", "play", "lock-scenario.json")
-if os.path.exists(steps):
-    open(os.path.join(out_dir, "lock-scenario.json"), "w", encoding="utf-8").write(open(steps, encoding="utf-8").read())
+for name in ("lock-scenario.json", "notify-scenario.json"):
+    steps = os.path.join(app_dir, "store", "play", name)
+    if os.path.exists(steps):
+        open(os.path.join(out_dir, name), "w", encoding="utf-8").write(open(steps, encoding="utf-8").read())
 print(f"{len(ordered)} routes, scheme '{scheme}': {', '.join(ordered[:30])}")

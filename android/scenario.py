@@ -10,7 +10,12 @@ Steps (one JSON array each; ids are React Native testIDs = Android resource-ids)
   ["tapText", regex]     tap the first element with this text             ["type", id, "text"]
   ["see", id, note]      must be on screen within 25 s                    ["not", id, note]      must not be on screen now
   ["seeAny", [ids], note]                                                 ["seeText", regex, note]
-  ["shot", name]  ["back"]  ["scroll"]  ["wait", seconds]
+  ["shot", name]  ["back"]  ["scroll"]  ["wait", seconds]  ["find", id]  scroll down until it is on screen
+Reminders (Android 13+):
+  ["quiet"]              notifications not allowed and not asked yet, app data erased, app started
+  ["permission", "allow"|"deny", note]   the system's own notification question must be open now: photographed, then answered
+  ["alarms", n, note]    at least n reminders of the app stand in the alarm list, 0 = none at all (alarms-<k>.txt: only their times)
+  ["ring", regex, note]  the clock goes past the first reminder: it must appear in the shade with this text; tapped, the app opens
 Every "see"/"not" is one check. Output: lock/report.json + lock/*.png (private evidence branch only).
 Exit code 0 even when checks fail (the report is the result). Standard library only.
 """
@@ -91,6 +96,87 @@ def airplane(on):
     time.sleep(3 if on else 8)
 
 
+def answer(want):
+    """The system's notification question, before anything else can answer it."""
+    end = time.time() + 20
+    while time.time() < end:
+        root = c.dump()
+        if root is not None and "permissioncontroller" in (c.top_package(root) or ""):
+            for n in c.nodes(root):
+                if n.get("resource-id", "").endswith("permission_allow_button" if want == "allow" else "permission_deny_button"):
+                    b = c.bounds(n)
+                    if b:
+                        shot(f"permission-{len(checks) + 1:02d}-{want}")
+                        c.tap(*middle(b))
+                        time.sleep(2)
+                        return True
+        time.sleep(0.7)
+    return False
+
+
+def alarms():
+    """Times (ms) of the app's own reminders in the system's alarm list."""
+    out, mine = [], False
+    for line in c.adb("shell dumpsys alarm", timeout=60).splitlines():
+        if re.search(r"(RTC|ELAPSED)(_WAKEUP)? #\d+: ", line):
+            mine = pkg in line
+            when = re.search(r"origWhen[= ](\d{12,14})\b", line)
+            hit = int(when.group(1)) if when else None
+        elif mine and "expo.modules.notifications" in line:
+            out.append(hit)
+        elif mine and out and out[-1] is None:
+            when = re.search(r"origWhen=(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)", line)
+            if when:
+                out[-1] = when.group(1)
+    return out
+
+
+def device_ms(value):
+    if isinstance(value, int):
+        return value
+    return int(c.adb(f"shell \"date -d '{value}' +%s\"").strip() or 0) * 1000
+
+
+def set_clock(ms):
+    c.adb("shell settings put global auto_time 0")
+    c.adb("root")
+    time.sleep(2)
+    c.wait_boot()
+    c.adb(f"shell date @{ms // 1000}")
+    c.adb("shell am broadcast -a android.intent.action.TIME_SET")
+    time.sleep(2)
+
+
+def ring(rx, note):
+    times = [device_ms(t) for t in alarms() if t]
+    if not times:
+        return check(False, "a reminder rings", "no reminder in the alarm list")
+    c.adb("shell input keyevent 3")
+    time.sleep(2)
+    # an inexact alarm may come later than asked: three hours past the first one it must be there
+    set_clock(min(times) + 3 * 3600_000)
+    hit = None
+    c.adb("shell cmd statusbar expand-notifications")
+    for _ in range(20):
+        root = c.dump()
+        hit = next((c.bounds(n) for n in c.nodes(root) if c.bounds(n) and re.search(rx, n.get("text") or "", re.I)), None) if root is not None else None
+        if hit:
+            break
+        time.sleep(3)
+        c.adb("shell cmd statusbar expand-notifications")
+    shot("reminder")
+    open(os.path.join(OUT, "notification.txt"), "w", encoding="utf-8").write("\n".join(x for x in c.adb("shell dumpsys notification --noredact").splitlines() if pkg in x or "android.t" in x)[:20000])
+    check(hit, f"reminder in the shade: {rx}", note)
+    if hit:
+        c.tap(*middle(hit))
+        time.sleep(8)
+        shot("reminder-tapped")
+        root = c.dump()
+        check(root is not None and c.top_package(root) == pkg, "a tap on the reminder opens the app", c.top_package(root) if root is not None else "")
+    else:
+        c.adb("shell cmd statusbar collapse")
+
+
 def run(step):
     op, args = step[0], step[1:]
     note = args[-1] if op in ("see", "not", "seeAny", "seeText") and len(args) > 1 else ""
@@ -164,6 +250,29 @@ def run(step):
     elif op == "scroll":
         c.scroll()
         time.sleep(1)
+    elif op == "find":
+        for _ in range(12):
+            b = until(lambda r: visible(r, args[0]), 1)
+            if b and b[3] - b[1] > 20 and b[3] < c.SCREEN[1] * 0.93:
+                break
+            c.scroll()
+            time.sleep(1)
+        else:
+            check(False, f"find {args[0]}", "not on screen after 12 scrolls")
+    elif op == "quiet":
+        c.adb(f"shell pm clear {pkg}")
+        c.adb(f"shell pm revoke {pkg} android.permission.POST_NOTIFICATIONS")
+        c.adb(f"shell pm clear-permission-flags {pkg} android.permission.POST_NOTIFICATIONS user-set user-fixed")
+        c.launch(pkg)
+    elif op == "permission":
+        check(answer(args[0]), f"the phone asks about notifications ({args[0]})", args[1] if len(args) > 1 else "")
+    elif op == "alarms":
+        time.sleep(3)
+        found = alarms()
+        open(os.path.join(OUT, f"alarms-{len(checks) + 1:02d}.txt"), "w", encoding="utf-8").write("\n".join(map(str, found)))
+        check(len(found) >= args[0] if args[0] else not found, f"at least {args[0]} reminders planned" if args[0] else "no reminder planned", f"{args[1]}: {len(found)}")
+    elif op == "ring":
+        ring(args[0], args[1])
     elif op == "wait":
         time.sleep(float(args[0]))
     else:
@@ -189,6 +298,9 @@ def main():
                 c.launch(pkg)
     finally:
         airplane(False)
+        if any(s[0] == "ring" for s in steps):
+            set_clock(int(time.time() * 1000))
+            c.adb("shell settings put global auto_time 1")
         fatal, js, anr, _iap, full = c.logcat_errors()
         open(os.path.join(OUT, "logcat-errors.txt"), "w", encoding="utf-8").write(full)
         bad = sum(1 for x in checks if not x["ok"])
