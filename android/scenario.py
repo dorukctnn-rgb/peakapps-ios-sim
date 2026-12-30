@@ -244,6 +244,17 @@ def run(step):
             time.sleep(1.5)
         else:
             check(False, f"type into {args[0]}", "not on screen")
+    elif op == "typeText":
+        # a field without a test id, found by the grey words in it
+        b = until(lambda r: text_at(r, args[0]), 25)
+        if b:
+            c.tap(*middle(b))
+            time.sleep(1)
+            c.adb(f"shell input text \"{args[1].replace(' ', '%s')}\"")
+            c.adb("shell input keyevent 111")
+            time.sleep(1.5)
+        else:
+            check(False, f"type into {args[0]}", "not on screen")
     elif op == "see":
         check(until(lambda r: visible(r, args[0]), 25), f"see {args[0]}", note)
     elif op == "seeAny":
