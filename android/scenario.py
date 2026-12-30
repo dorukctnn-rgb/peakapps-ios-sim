@@ -166,6 +166,9 @@ def ring(rx, note):
         hit = next((c.bounds(n) for n in c.nodes(root) if c.bounds(n) and not n.get("resource-id", "").endswith("app_name_text") and re.search(rx, n.get("text") or "", re.I)), None) if root is not None else None
         if hit:
             break
+        # The emulator has been on for minutes, so "three hours ago" lies before its start: Android then gives the alarm no
+        # latest time and hands it over only at the next wake-up or clock change (Barnly, 30 Dec 2026). A small step is one.
+        c.adb(f"shell date @{(min(times) + 3 * 3600_000) // 1000 + int(time.time() - began) + 5}")
         time.sleep(3)
         c.adb("shell cmd statusbar expand-notifications")
     shot("reminder")
