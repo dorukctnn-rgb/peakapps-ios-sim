@@ -153,11 +153,15 @@ def ring(rx, note):
         return check(False, "a reminder rings", "no reminder in the alarm list")
     c.adb("shell input keyevent 3")
     time.sleep(2)
-    # an inexact alarm may come later than asked: three hours past the first one it must be there
+    # a jump of days wakes every waiting job of the phone at once: first to ten minutes before, let that settle;
+    # then, because an inexact alarm may come up to an hour later than asked, three hours past it
+    set_clock(min(times) - 600_000)
+    time.sleep(90)
+    c.adb("logcat -c")
     set_clock(min(times) + 3 * 3600_000)
-    hit = None
+    hit, began = None, time.time()
     c.adb("shell cmd statusbar expand-notifications")
-    for _ in range(20):
+    while time.time() - began < 300:
         root = c.dump()
         hit = next((c.bounds(n) for n in c.nodes(root) if c.bounds(n) and not n.get("resource-id", "").endswith("app_name_text") and re.search(rx, n.get("text") or "", re.I)), None) if root is not None else None
         if hit:
@@ -166,7 +170,13 @@ def ring(rx, note):
         c.adb("shell cmd statusbar expand-notifications")
     shot("reminder")
     open(os.path.join(OUT, "notification.txt"), "w", encoding="utf-8").write("\n".join(x for x in c.adb("shell dumpsys notification --noredact").splitlines() if pkg in x or "android.t" in x)[:20000])
-    check(hit, f"reminder in the shade: {rx}", note)
+    # what became of the alarm: still waiting, delivered late, or delivered without a notification (private evidence only)
+    waited = int(time.time() - began)
+    lines = c.adb("shell dumpsys alarm", timeout=60).splitlines()
+    keep = sorted({j for i, x in enumerate(lines) if pkg in x for j in range(max(0, i - 1), min(len(lines), i + 6))})
+    log = [x for x in c.adb("logcat -d", timeout=60).splitlines() if pkg in x or re.search(r"expo-notif|NotificationService|BroadcastQueue|FATAL", x)]
+    open(os.path.join(OUT, "ring.txt"), "w", encoding="utf-8").write("\n".join([f"waited {waited} s", c.adb("shell date").strip()] + [lines[j] for j in keep][:200] + ["---- log"] + log[:400]))
+    check(hit, f"reminder in the shade: {rx}", f"{note} ({waited} s)")
     if hit:
         c.tap(*middle(hit))
         time.sleep(8)
