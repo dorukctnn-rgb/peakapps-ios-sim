@@ -147,8 +147,10 @@ jobs:
           grep -E "^android\.|^newArch|^react|^expo|^hermes" gradle.properties > "$GITHUB_WORKSPACE/evidence/build/gradle-properties.txt" || true
           cp app/build.gradle "$GITHUB_WORKSPACE/evidence/build/app-build-gradle.txt"
           cp app/proguard-rules.pro "$GITHUB_WORKSPACE/evidence/build/proguard-rules.txt"
+          # minutes=1: only the scripted checks are wanted (a repeat of a measured commit), so one processor type is enough
+          ONE=""; [ "$MINUTES" = 1 ] && ONE="-PreactNativeArchitectures=x86_64"
           set +e
-          bash "$GITHUB_WORKSPACE/harness/scripts/safe-run.sh" "$RUNNER_TEMP/gradle.log" ./gradlew bundleRelease --no-daemon
+          bash "$GITHUB_WORKSPACE/harness/scripts/safe-run.sh" "$RUNNER_TEMP/gradle.log" ./gradlew bundleRelease $ONE --no-daemon
           rc=$?
           set -e
           tail -n 400 "$RUNNER_TEMP/gradle.log" > "$GITHUB_WORKSPACE/evidence/build/gradle-tail.log"

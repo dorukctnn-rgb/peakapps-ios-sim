@@ -154,11 +154,12 @@ def ring(rx, note):
     c.adb("shell input keyevent 3")
     time.sleep(2)
     # a jump of days wakes every waiting job of the phone at once: first to ten minutes before, let that settle;
-    # then, because an inexact alarm may come up to an hour later than asked, three hours past it
+    # then to half a minute before its latest moment. Android hands over an inexact wake-up alarm only when that moment
+    # (one hour after the asked time) comes; a jump far past it leaves the alarm without one, and then nothing rings.
     set_clock(min(times) - 600_000)
     time.sleep(90)
     c.adb("logcat -c")
-    set_clock(min(times) + 3 * 3600_000)
+    set_clock(min(times) + 3600_000 - 30_000)
     hit, began = None, time.time()
     c.adb("shell cmd statusbar expand-notifications")
     while time.time() - began < 300:
@@ -166,9 +167,6 @@ def ring(rx, note):
         hit = next((c.bounds(n) for n in c.nodes(root) if c.bounds(n) and not n.get("resource-id", "").endswith("app_name_text") and re.search(rx, n.get("text") or "", re.I)), None) if root is not None else None
         if hit:
             break
-        # The emulator has been on for minutes, so "three hours ago" lies before its start: Android then gives the alarm no
-        # latest time and hands it over only at the next wake-up or clock change (Barnly, 30 Dec 2026). A small step is one.
-        c.adb(f"shell date @{(min(times) + 3 * 3600_000) // 1000 + int(time.time() - began) + 5}")
         time.sleep(3)
         c.adb("shell cmd statusbar expand-notifications")
     shot("reminder")
