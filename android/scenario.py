@@ -159,7 +159,7 @@ def ring(rx, note):
     c.adb("shell cmd statusbar expand-notifications")
     for _ in range(20):
         root = c.dump()
-        hit = next((c.bounds(n) for n in c.nodes(root) if c.bounds(n) and re.search(rx, n.get("text") or "", re.I)), None) if root is not None else None
+        hit = next((c.bounds(n) for n in c.nodes(root) if c.bounds(n) and not n.get("resource-id", "").endswith("app_name_text") and re.search(rx, n.get("text") or "", re.I)), None) if root is not None else None
         if hit:
             break
         time.sleep(3)
