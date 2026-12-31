@@ -3,7 +3,7 @@ on: { push: { branches: [spike-pdf] } }
 permissions: { contents: read }
 jobs:
   s:
-    strategy: { fail-fast: false, matrix: { runner: [macos-15, macos-26] } }
+    strategy: { fail-fast: false, matrix: { runner: [macos-15] } }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     steps:
@@ -14,9 +14,9 @@ jobs:
           codesign -s - P.app
           U=$(xcrun simctl list devices available -j | jq -r '[.devices|to_entries[]|select(.key|test("iOS"))|.key as $k|.value[]|select(.name|test("^iPhone 1[4-7]( Pro)?$"))|{k:$k,u:.udid}]|sort_by(.k|capture("iOS-(?<a>[0-9]+)-(?<b>[0-9]+)")|[(.a|tonumber),(.b|tonumber)])|first|.k+" "+.u'); echo "$U"; U=${U##* }
           xcrun simctl boot $U; xcrun simctl bootstatus $U > /dev/null; xcrun simctl install $U P.app
-          (xcrun simctl launch --console-pty $U test.pdfscroll > log.txt 2>&1 &) ; for i in $(seq 1 45); do grep -q "PDF: " log.txt && break; sleep 1; done
+          (xcrun simctl launch --console-pty $U test.pdfscroll > log.txt 2>&1 &) ; for i in $(seq 1 240); do grep -q "PDF: " log.txt && break; sleep 1; done
           sleep 24; for i in $(seq 1 14); do sleep 1.4; xcrun simctl io $U screenshot out/$i.png > /dev/null 2>&1; echo "PDF: shot $i" >> log.txt; done; sleep 8
-          grep "PDF:\|rror" log.txt
+          for i in $(seq 1 60); do grep -q "PDF: DONE" log.txt && break; sleep 1; done; cat log.txt | cut -c1-300 | head -150
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: "shots-${{ matrix.runner }}", path: spikes/pdfscroll/out }
