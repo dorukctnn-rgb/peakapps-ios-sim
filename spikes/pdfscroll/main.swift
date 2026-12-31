@@ -25,13 +25,13 @@ final class VC: UIViewController, UIScrollViewDelegate, WKNavigationDelegate {
     step(4 + 25, "scroll900") { log("views \(self.web.scrollView.subviews.map { String(describing: type(of: $0)) })"); js("document.contentType + ' ' + document.documentElement.outerHTML.slice(0,300)"); self.web.scrollView.setContentOffset(CGPoint(x: 0, y: 900), animated: true) }
     step(7 + 25, "jsScroll300") { js("window.scrollTo(0,300);[scrollY,innerWidth,document.documentElement.scrollHeight].join()") }
     step(9 + 25, "zoom2") { self.web.scrollView.setZoomScale(2, animated: true) }
-    step(12 + 25, "jsScroll500z") { js("window.scrollTo(0,500);scrollY") }
+    step(12 + 25, "jsScroll500z") { self.web.scrollView.setContentOffset(CGPoint(x: 201, y: 300), animated: false); js("window.scrollTo({left:scrollX,top:500,behavior:'smooth'});[scrollX,scrollY].join()") }
     step(14 + 25, "zoom1") { self.web.scrollView.setZoomScale(1, animated: true) }
     step(17 + 25, "rotate") { self.view.window!.windowScene!.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { log("rotate err \($0)") } }
     step(21 + 25, "resizeback") { self.view.window!.windowScene!.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { log("rotate err \($0)") } }
     step(25 + 25, "done") { log("DONE") }
   }
-  func webView(_ w: WKWebView, didFinish n: WKNavigation!) { state("didFinish") }
+  func webView(_ w: WKWebView, didFinish n: WKNavigation!) { state("didFinish"); for i in 0..<14 { DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.25) { w.evaluateJavaScript("[innerWidth,document.documentElement.clientWidth,document.documentElement.scrollHeight,scrollY].join()") { r, _ in log("ready? \(i) \(String(describing: r)) size=\(w.scrollView.contentSize.width)") } } } }
 }
 class SD: UIResponder, UIWindowSceneDelegate { var window: UIWindow?
   func scene(_ s: UIScene, willConnectTo x: UISceneSession, options: UIScene.ConnectionOptions) { window = UIWindow(windowScene: s as! UIWindowScene); window!.rootViewController = VC(); window!.makeKeyAndVisible() } }
