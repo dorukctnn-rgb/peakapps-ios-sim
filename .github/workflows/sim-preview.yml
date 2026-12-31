@@ -204,6 +204,9 @@ jobs:
           JS
           awk -F'\t' '{print $1 ": " $3 " on " $4}' "$RUNNER_TEMP/devices.tsv"
 
+      - name: Block the usage counter (test runs must not add to real numbers)
+        run: bash "$GITHUB_WORKSPACE/sim/scripts/block-counter.sh"
+
       - name: Run the matrix
         id: matrix
         run: |
@@ -324,6 +327,10 @@ jobs:
           echo "failed=$FAILED" >> "$GITHUB_OUTPUT"
           echo "ran=$RAN" >> "$GITHUB_OUTPUT"
           exit 0
+
+      - name: Counter report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/sim/scripts/block-counter.sh" report
 
       - name: Push evidence to the private repo
         if: always()

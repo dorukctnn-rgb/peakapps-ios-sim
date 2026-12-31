@@ -224,6 +224,9 @@ jobs:
           fi
           grep -E "^SETUP:" "$RUNNER_TEMP/setup.log" | cut -c1-200 || true
 
+      - name: Block the usage counter (test runs must not add to real numbers)
+        run: bash "$GITHUB_WORKSPACE/sim/scripts/block-counter.sh"
+
       - name: Run the matrix
         id: matrix
         run: |
@@ -341,6 +344,10 @@ jobs:
           echo "failed=$FAILED" >> "$GITHUB_OUTPUT"
           echo "ran=$RAN" >> "$GITHUB_OUTPUT"
           exit 0
+
+      - name: Counter report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/sim/scripts/block-counter.sh" report
 
       - name: Push evidence to the private repo
         if: always()

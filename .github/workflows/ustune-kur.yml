@@ -103,6 +103,9 @@ jobs:
           X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1); [ -n "$X" ] && sudo xcode-select -s "$X"
           curl -fsSL "https://get.maestro.mobile.dev" | bash > "$RUNNER_TEMP/maestro-install.log" 2>&1 || { tail -5 "$RUNNER_TEMP/maestro-install.log"; exit 1; }
           echo "$HOME/.maestro/bin" >> "$GITHUB_PATH"
+      - name: Block the usage counter (test runs must not add to real numbers)
+        run: bash "$GITHUB_WORKSPACE/sim/scripts/block-counter.sh"
+
       - name: Upgrade test
         run: |
           UDID=$(node -e '
@@ -115,6 +118,10 @@ jobs:
           export UDID OUT="$GITHUB_WORKSPACE/evidence" OLD_SRC="$GITHUB_WORKSPACE/old"
           export OLD_APP="$(ls -d "$RUNNER_TEMP"/app-old/*.app)" NEW_APP="$(ls -d "$RUNNER_TEMP"/app-new/*.app)"
           mkdir -p "$OUT"; bash tests/kos.sh
+      - name: Counter report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/sim/scripts/block-counter.sh" report
+
       - name: Evidence to the private repo
         if: always()
         env: { APP_REPO_PAT: "${{ secrets.APP_REPO_PAT }}" }
