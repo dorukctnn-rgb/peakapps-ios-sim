@@ -20,15 +20,16 @@ final class VC: UIViewController, UIScrollViewDelegate, WKNavigationDelegate {
     web.autoresizingMask = [.flexibleWidth, .flexibleHeight]; web.navigationDelegate = self
     web.scrollView.delegate = self; web.scrollView.contentInsetAdjustmentBehavior = .never
     view.addSubview(web); web.loadFileURL(url, allowingReadAccessTo: url)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 25) { self.state("before") }
     let js = { (s: String) in self.web.evaluateJavaScript(s) { r, e in log("js \(s) -> \(String(describing: r)) err=\(e?.localizedDescription ?? "-")") } }
-    step(4, "scroll900") { log("views \(self.web.scrollView.subviews.map { String(describing: type(of: $0)) })"); js("document.contentType + ' ' + document.documentElement.outerHTML.slice(0,300)"); self.web.scrollView.setContentOffset(CGPoint(x: 0, y: 900), animated: true) }
-    step(7, "jsScroll300") { js("window.scrollTo(0,300);[scrollY,innerWidth,document.documentElement.scrollHeight].join()") }
-    step(9, "zoom2") { self.web.scrollView.setZoomScale(2, animated: true) }
-    step(12, "jsScroll500z") { js("window.scrollTo(0,500);scrollY") }
-    step(14, "zoom1") { self.web.scrollView.setZoomScale(1, animated: true) }
-    step(17, "rotate") { self.view.window!.windowScene!.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { log("rotate err \($0)") } }
-    step(21, "resizeback") { self.view.window!.windowScene!.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { log("rotate err \($0)") } }
-    step(25, "done") { log("DONE") }
+    step(4 + 25, "scroll900") { log("views \(self.web.scrollView.subviews.map { String(describing: type(of: $0)) })"); js("document.contentType + ' ' + document.documentElement.outerHTML.slice(0,300)"); self.web.scrollView.setContentOffset(CGPoint(x: 0, y: 900), animated: true) }
+    step(7 + 25, "jsScroll300") { js("window.scrollTo(0,300);[scrollY,innerWidth,document.documentElement.scrollHeight].join()") }
+    step(9 + 25, "zoom2") { self.web.scrollView.setZoomScale(2, animated: true) }
+    step(12 + 25, "jsScroll500z") { js("window.scrollTo(0,500);scrollY") }
+    step(14 + 25, "zoom1") { self.web.scrollView.setZoomScale(1, animated: true) }
+    step(17 + 25, "rotate") { self.view.window!.windowScene!.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { log("rotate err \($0)") } }
+    step(21 + 25, "resizeback") { self.view.window!.windowScene!.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { log("rotate err \($0)") } }
+    step(25 + 25, "done") { log("DONE") }
   }
   func webView(_ w: WKWebView, didFinish n: WKNavigation!) { state("didFinish") }
 }
