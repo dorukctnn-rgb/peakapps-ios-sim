@@ -6,7 +6,11 @@ final class VC: UIViewController, UIScrollViewDelegate, WKNavigationDelegate {
   override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .all }
   func state(_ why: String) { let s = web.scrollView
     log("\(why) off=\(Int(s.contentOffset.x)),\(Int(s.contentOffset.y)) size=\(s.contentSize.width)x\(s.contentSize.height) frame=\(Int(s.frame.width))x\(Int(s.frame.height)) zoom=\(s.zoomScale) min=\(s.minimumZoomScale) max=\(s.maximumZoomScale) inset=\(s.contentInset.top),\(s.adjustedContentInset.top)") }
-  func scrollViewDidScroll(_ s: UIScrollView) { n += 1; if n <= 6 || n % 12 == 0 { state("didScroll[\(tag)] #\(n)") } }
+  var opened = false
+  func scrollViewDidScroll(_ s: UIScrollView) {
+    if !opened, s.contentSize.width > 0, abs(s.contentSize.width / s.zoomScale - 980) > 0.5 { opened = true; let unit = s.contentSize.width / s.frame.width / s.zoomScale
+      state("OPEN"); web.evaluateJavaScript("window.scrollTo({left:0,top:\(Int(1000 * unit)),behavior:'smooth'});true") { _, e in log("open err=\(String(describing: e))") } }
+ n += 1; if n <= 6 || n % 12 == 0 { state("didScroll[\(tag)] #\(n)") } }
   func step(_ t: Double, _ name: String, _ f: @escaping () -> Void) {
     DispatchQueue.main.asyncAfter(deadline: .now() + t) { self.state("END \(self.tag) events=\(self.n)"); self.tag = name; self.n = 0; f() } }
   override func viewDidLoad() {
