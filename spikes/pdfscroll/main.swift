@@ -1,0 +1,39 @@
+import UIKit
+import WebKit
+func log(_ s: String) { print("PDF: " + s); fflush(stdout) }
+final class VC: UIViewController, UIScrollViewDelegate, WKNavigationDelegate {
+  var web: WKWebView!; var tag = "load"; var n = 0
+  override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .all }
+  func state(_ why: String) { let s = web.scrollView
+    log("\(why) off=\(Int(s.contentOffset.x)),\(Int(s.contentOffset.y)) size=\(s.contentSize.width)x\(s.contentSize.height) frame=\(Int(s.frame.width))x\(Int(s.frame.height)) zoom=\(s.zoomScale) min=\(s.minimumZoomScale) max=\(s.maximumZoomScale) inset=\(s.contentInset.top),\(s.adjustedContentInset.top)") }
+  func scrollViewDidScroll(_ s: UIScrollView) { n += 1; if n <= 6 || n % 12 == 0 { state("didScroll[\(tag)] #\(n)") } }
+  func step(_ t: Double, _ name: String, _ f: @escaping () -> Void) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + t) { self.state("END \(self.tag) events=\(self.n)"); self.tag = name; self.n = 0; f() } }
+  override func viewDidLoad() {
+    super.viewDidLoad(); view.backgroundColor = .gray
+    let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("p.pdf")
+    let r = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842))
+    try! r.writePDF(to: url) { c in for p in 1...6 { c.beginPage(); for i in 0..<28 {
+      ("Page \(p) row \(i + 1)" as NSString).draw(at: CGPoint(x: 40, y: 20 + i * 29), withAttributes: [.font: UIFont.systemFont(ofSize: 16)]) } } }
+    let cfg = WKWebViewConfiguration()
+    web = WKWebView(frame: view.bounds.inset(by: UIEdgeInsets(top: 100, left: 0, bottom: 200, right: 0)), configuration: cfg)
+    web.autoresizingMask = [.flexibleWidth, .flexibleHeight]; web.navigationDelegate = self
+    web.scrollView.delegate = self; web.scrollView.contentInsetAdjustmentBehavior = .never
+    view.addSubview(web); web.loadFileURL(url, allowingReadAccessTo: url)
+    let js = { (s: String) in self.web.evaluateJavaScript(s) { r, e in log("js \(s) -> \(String(describing: r)) err=\(e?.localizedDescription ?? "-")") } }
+    step(4, "scroll900") { log("views \(self.web.scrollView.subviews.map { String(describing: type(of: $0)) })"); js("document.contentType + ' ' + document.documentElement.outerHTML.slice(0,300)"); self.web.scrollView.setContentOffset(CGPoint(x: 0, y: 900), animated: true) }
+    step(7, "jsScroll300") { js("window.scrollTo(0,300);[scrollY,innerWidth,document.documentElement.scrollHeight].join()") }
+    step(9, "zoom2") { self.web.scrollView.setZoomScale(2, animated: true) }
+    step(12, "jsScroll500z") { js("window.scrollTo(0,500);scrollY") }
+    step(14, "zoom1") { self.web.scrollView.setZoomScale(1, animated: true) }
+    step(17, "rotate") { self.view.window!.windowScene!.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { log("rotate err \($0)") } }
+    step(21, "resizeback") { self.view.window!.windowScene!.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { log("rotate err \($0)") } }
+    step(25, "done") { log("DONE") }
+  }
+  func webView(_ w: WKWebView, didFinish n: WKNavigation!) { state("didFinish") }
+}
+class SD: UIResponder, UIWindowSceneDelegate { var window: UIWindow?
+  func scene(_ s: UIScene, willConnectTo x: UISceneSession, options: UIScene.ConnectionOptions) { window = UIWindow(windowScene: s as! UIWindowScene); window!.rootViewController = VC(); window!.makeKeyAndVisible() } }
+class AD: UIResponder, UIApplicationDelegate {
+  func application(_ a: UIApplication, configurationForConnecting s: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration { let c = UISceneConfiguration(name: nil, sessionRole: s.role); c.delegateClass = SD.self; return c } }
+UIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv, nil, NSStringFromClass(AD.self))
