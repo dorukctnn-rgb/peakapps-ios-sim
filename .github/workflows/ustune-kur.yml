@@ -127,7 +127,7 @@ jobs:
         env: { APP_REPO_PAT: "${{ secrets.APP_REPO_PAT }}" }
         run: |
           OUT="$GITHUB_WORKSPACE/evidence"; [ -d "$OUT" ] || exit 0
-          BR="evidence/ustune-kur/$(date -u +%Y-%m-%d-%H%M)"
+          BR="evidence/ustune-kur/$(date -u +%Y-%m-%d-%H%M)-${GITHUB_RUN_ID}"
           B64=$(printf 'x-access-token:%s' "$APP_REPO_PAT" | base64 | tr -d '\n'); echo "::add-mask::$B64"
           cd "$OUT"; git init -q -b "$BR"; git add -A
           git -c user.name="sim-runner" -c user.email="sim-runner@users.noreply.github.com" commit -q -m "Upgrade evidence: run ${GITHUB_RUN_ID}"
