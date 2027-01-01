@@ -368,7 +368,9 @@ jobs:
           git init -q -b "$BR"
           git add -A
           git -c user.name="sim-runner" -c user.email="sim-runner@users.noreply.github.com" commit -q -m "Simulator evidence: run ${GITHUB_RUN_ID}, app ${SHA}, ${COUNT} files"
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $B64" push -q "https://github.com/${APP_REPO}.git" "HEAD:refs/heads/${BR}" >/dev/null 2>&1 \
+          # two runs that end in the same minute: the second one keeps its own branch (the plain name stays, scripts read it)
+          put() { git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $B64" push -q "https://github.com/${APP_REPO}.git" "HEAD:refs/heads/$1" >/dev/null 2>&1; }
+          { put "$BR" || { BR="$BR-${GITHUB_RUN_ID}"; put "$BR"; }; } \
             && echo "evidence pushed: branch ${BR} (${COUNT} files)" \
             || { echo "evidence push FAILED (token needs Contents write on the app repo)"; exit 1; }
 
