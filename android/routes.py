@@ -6,6 +6,7 @@ Skips layouts, +not-found/+html, private (_x) files, tests, and dynamic segments
 """
 import os
 import re
+import shutil
 import sys
 
 app_dir, out_dir = sys.argv[1], sys.argv[2]
@@ -44,8 +45,11 @@ for cfg in ("app.config.ts", "app.config.js", "app.json"):
             break
 open(os.path.join(out_dir, "scheme.txt"), "w", encoding="utf-8").write(scheme)
 # optional scripted check the app repo brings along (scenario.py)
-for name in ("lock-scenario.json", "notify-scenario.json"):
+for name in ("lock-scenario.json", "notify-scenario.json", "pick-scenario.json", "upgrade-old.json", "upgrade-new.json"):
     steps = os.path.join(app_dir, "store", "play", name)
     if os.path.exists(steps):
         open(os.path.join(out_dir, name), "w", encoding="utf-8").write(open(steps, encoding="utf-8").read())
+files = os.path.join(app_dir, "store", "play", "test-files")
+if os.path.isdir(files):
+    shutil.copytree(files, os.path.join(out_dir, "test-files"), dirs_exist_ok=True)
 print(f"{len(ordered)} routes, scheme '{scheme}': {', '.join(ordered[:30])}")

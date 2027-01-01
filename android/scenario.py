@@ -16,6 +16,10 @@ Reminders (Android 13+):
   ["permission", "allow"|"deny", note]   the system's own notification question must be open now: photographed, then answered
   ["alarms", n, note]    at least n reminders of the app stand in the alarm list, 0 = none at all (alarms-<k>.txt: only their times)
   ["ring", regex, note]  the clock goes past the first reminder: it must appear in the shade with this text; tapped, the app opens
+Files (the system's own file picker):
+  ["push", file]         store/play/test-files/<file> of the app repo goes into the phone's Downloads
+  ["big", name, MB]      a file of that size appears in Downloads (random bytes, no list)
+  ["pick", name, note]   the picker must be open: photographed, the file is found in it (Recent, then Downloads) and tapped
 Every "see"/"not" is one check. Output: lock/report.json + lock/*.png (private evidence branch only).
 Exit code 0 even when checks fail (the report is the result). Standard library only.
 """
@@ -188,6 +192,67 @@ def ring(rx, note):
         c.adb("shell cmd statusbar collapse")
 
 
+def scan():
+    c.adb("shell content call --uri content://media --method scan_volume --arg external_primary", timeout=60)
+    time.sleep(2)
+
+
+def in_picker(root):
+    return root is not None and "documentsui" in (c.top_package(root) or "")
+
+
+def picker_hit(root, rx, field="text"):
+    for n in c.nodes(root):
+        b = c.bounds(n)
+        if b and "documentsui" in (n.get("package") or "") and re.search(rx, n.get(field) or "", re.I):
+            return b
+    return None
+
+
+def pick(name, note):
+    """Works on the picker directly: until() would leave a screen that is not the app's."""
+    end = time.time() + 25
+    root = c.dump()
+    while not in_picker(root) and time.time() < end:
+        time.sleep(1)
+        root = c.dump()
+    check(in_picker(root), "the system file picker opens", note)
+    if not in_picker(root):
+        return
+    want = "^" + re.escape(name) + "$"
+    hit = None
+    for turn in range(3):
+        for _ in range(4):
+            root = c.dump()
+            hit = picker_hit(root, want) if in_picker(root) else None
+            if hit:
+                break
+            time.sleep(1.5)
+        if hit or turn == 2:
+            break
+        if turn == 0:
+            drawer = picker_hit(root, "show roots|navigation", "content-desc")
+            if drawer:
+                c.tap(*middle(drawer))
+                time.sleep(2)
+                down = picker_hit(c.dump(), "^downloads?$")
+                if down:
+                    c.tap(*middle(down))
+                    time.sleep(2)
+        else:
+            c.scroll()
+    shot(f"picker-{len(checks):02d}")
+    check(hit, f"{name} is in the picker", note)
+    if hit:
+        c.tap(*middle(hit))
+        end = time.time() + 60
+        while in_picker(c.dump()) and time.time() < end:
+            time.sleep(1)
+    else:
+        c.adb("shell input keyevent 4")
+    time.sleep(2)
+
+
 def run(step):
     op, args = step[0], step[1:]
     note = args[-1] if op in ("see", "not", "seeAny", "seeText") and len(args) > 1 else ""
@@ -284,6 +349,16 @@ def run(step):
         check(len(found) >= args[0] if args[0] else not found, f"at least {args[0]} reminders planned" if args[0] else "no reminder planned", f"{args[1]}: {len(found)}")
     elif op == "ring":
         ring(args[0], args[1])
+    elif op == "push":
+        src = os.path.join(os.path.dirname(os.environ["SCENARIO"]), "test-files", args[0])
+        c.sh(f'adb push "{src}" "/sdcard/Download/{args[0]}"')
+        scan()
+    elif op == "big":
+        c.adb(f"shell dd if=/dev/urandom of=/sdcard/Download/{args[0]} bs=1048576 count={int(args[1])}", timeout=120)
+        scan()
+        notes.append("big file: " + c.adb(f"shell ls -l /sdcard/Download/{args[0]}").strip())
+    elif op == "pick":
+        pick(args[0], args[1] if len(args) > 1 else "")
     elif op == "wait":
         time.sleep(float(args[0]))
     else:

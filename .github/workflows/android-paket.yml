@@ -31,6 +31,11 @@ on:
         required: true
         default: "12"
 
+      old_ref:
+        description: "Optional: full commit SHA of the version that is live; it is built too and the update is installed over it"
+        required: false
+        default: ""
+
 permissions:
   contents: read
 
@@ -160,7 +165,31 @@ jobs:
           cp app/build/outputs/mapping/release/configuration.txt "$GITHUB_WORKSPACE/evidence/build/r8-configuration.txt" 2>/dev/null || true
           echo "aab $(du -m "$RUNNER_TEMP/apk/app.aab" | cut -f1) MB (stays on this runner)"
 
+      - name: The live version (old build for the update test)
+        if: inputs.old_ref != ''
+        env:
+          APP_REPO_PAT: ${{ secrets.APP_REPO_PAT }}
+        run: |
+          OLD=$(jq -r '.inputs.old_ref // ""' "$GITHUB_EVENT_PATH")
+          [[ "$OLD" =~ ^[0-9a-f]{40}$ ]] || { echo "old_ref must be a full 40-character commit SHA"; exit 1; }
+          rm -rf "$APP_DIR/node_modules" "$APP_DIR/android/app/build"
+          jq --arg r "$OLD" '.inputs.ref = $r' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/ev.json"
+          cd "$GITHUB_WORKSPACE"
+          GITHUB_EVENT_PATH="$RUNNER_TEMP/ev.json" bash harness/scripts/quiet-checkout.sh app-old
+          if [ -f "app-old/$APP/package.json" ]; then cd "app-old/$APP"; else cd app-old; fi
+          S="$GITHUB_WORKSPACE/harness/scripts/safe-run.sh"
+          bash "$S" "$RUNNER_TEMP/npm-old.log" npm ci --no-audit --no-fund
+          bash "$S" "$RUNNER_TEMP/prebuild-old.log" npx expo prebuild --platform android --no-install
+          cd android
+          echo "" >> gradle.properties
+          echo "org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" >> gradle.properties
+          bash "$S" "$RUNNER_TEMP/gradle2.log" ./gradlew assembleRelease -PreactNativeArchitectures=x86_64 --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/apk/before.apk"
+          rm -rf "$GITHUB_WORKSPACE/app-old"
+          echo "old version built"
+
       - name: Same code without shrinking (the "before" size and the old build for the update test)
+        if: inputs.old_ref == ''
         run: |
           cd "$APP_DIR/android"
           bash "$GITHUB_WORKSPACE/harness/scripts/safe-run.sh" "$RUNNER_TEMP/gradle2.log" \
@@ -265,7 +294,7 @@ jobs:
               print(f"{name}: {s['crashes']} crash(es), {s['jsErrors']} JS error block(s), {len(r.get('anr', []))} ANR line(s), {s['screens']} screens")
               bad += s["crashes"]
           # a crash during the scripted checks counts too (30 Dec 2026: one stood only in lock/report.json)
-          for name in ("lock", "notify"):
+          for name in ("lock", "notify", "pick", "upgrade/old", "upgrade/new"):
               p = os.path.join(sys.argv[1], name, "report.json")
               if os.path.exists(p):
                   r = json.load(open(p, encoding="utf-8"))

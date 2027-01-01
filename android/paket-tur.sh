@@ -15,10 +15,20 @@ adb logcat -G 16M
 fatals() { adb logcat -d -b crash | grep -cE "FATAL EXCEPTION|Fatal signal" || true; }
 
 mkdir -p "$out/upgrade" "$out/opening"
+# with upgrade-old.json + upgrade-new.json of the app repo: what a user made in the old version must still be there in the new one
+if [ -f "$meta/upgrade-old.json" ] && [ -f "$meta/upgrade-new.json" ]; then
+  for v in old new; do
+    mkdir -p "$out/upgrade/$v"; apk="$before"; [ "$v" = new ] && apk="$after"
+    SCENARIO="$meta/upgrade-$v.json" python3 "$here/scenario.py" --apk "$apk" --out "$out/upgrade/$v" --minutes 30 --locale "${locales%%,*}" --scheme "$scheme" > "$out/upgrade/$v/scenario.log" 2>&1; rc=$?
+    adb shell dumpsys package "$pkg" | grep -E "versionName|versionCode|firstInstallTime|lastUpdateTime" > "$out/upgrade/$v/version.txt"
+    echo "upgrade, $v version: rc $rc, $(tail -n 1 "$out/upgrade/$v/scenario.log" | grep -oE '^[0-9]+ pass, [0-9]+ fail$' || echo 'no result')"
+  done
+else
 python3 "$here/crawl.py" --apk "$before" --out "$out/upgrade/before" --minutes 3 --routes "$meta/routes.txt" --scheme "$scheme" > "$out/upgrade/before.log" 2>&1
 adb shell am force-stop "$pkg"
 adb exec-out run-as "$pkg" true >/dev/null 2>&1
 adb logcat -b all -c
+fi
 if adb install -r -g "$after" > "$out/upgrade/install.txt" 2>&1; then echo "update over the old build: installed"; else echo "update over the old build: INSTALL FAILED"; fi
 adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 > /dev/null 2>&1
 sleep 15

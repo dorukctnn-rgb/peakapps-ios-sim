@@ -19,6 +19,12 @@ if [ -f "$meta/notify-scenario.json" ]; then
   SCENARIO="$meta/notify-scenario.json" python3 "$here/scenario.py" --apk "$apk" --out "$out/notify" --minutes 30 --locale "${locales%%,*}" --scheme "$scheme" > "$out/notify/scenario.log" 2>&1
   echo "reminder check: rc $?, $(tail -n 1 "$out/notify/scenario.log" | grep -oE '^[0-9]+ pass, [0-9]+ fail$' || echo 'no result')"
 fi
+# files through the system's own picker
+if [ -f "$meta/pick-scenario.json" ]; then
+  mkdir -p "$out/pick"
+  SCENARIO="$meta/pick-scenario.json" python3 "$here/scenario.py" --apk "$apk" --out "$out/pick" --minutes 30 --locale "${locales%%,*}" --scheme "$scheme" > "$out/pick/scenario.log" 2>&1
+  echo "file picker check: rc $?, $(tail -n 1 "$out/pick/scenario.log" | grep -oE '^[0-9]+ pass, [0-9]+ fail$' || echo 'no result')"
+fi
 IFS=',' read -ra LOCS <<< "$locales"
 [ "${#LOCS[@]}" -gt 0 ] || LOCS=("")
 for loc in "${LOCS[@]}"; do
