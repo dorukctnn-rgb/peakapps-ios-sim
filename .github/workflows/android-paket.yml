@@ -215,7 +215,11 @@ jobs:
           disable-animations: true
           # swangle_indirect: ANGLE over SwiftShader (plain swiftshader_indirect crashed the emulator on heavy blur glows)
           emulator-options: -no-window -gpu swangle_indirect -noaudio -no-boot-anim -no-snapshot-save -camera-back emulated -camera-front emulated
-          script: bash harness/android/paket-tur.sh "$RUNNER_TEMP/apk/before.apk" "$RUNNER_TEMP/apk/app.apk" "$RUNNER_TEMP/meta" "$GITHUB_WORKSPACE/evidence" "$MINUTES" "$LOCALES"
+          # every line runs on its own; a failed block stops the run before the app is opened
+          script: |
+            bash harness/scripts/block-counter-android.sh
+            bash harness/android/paket-tur.sh "$RUNNER_TEMP/apk/before.apk" "$RUNNER_TEMP/apk/app.apk" "$RUNNER_TEMP/meta" "$GITHUB_WORKSPACE/evidence" "$MINUTES" "$LOCALES"
+            bash harness/scripts/block-counter-android.sh report
 
       - name: Push evidence to the private repo
         if: always()
